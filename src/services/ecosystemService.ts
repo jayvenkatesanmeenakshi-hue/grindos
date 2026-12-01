@@ -15,18 +15,20 @@ export const syncEcosystemUser = async (user: any, appName: string) => {
     }
     
     const existingData = docSnap.exists() ? docSnap.data() : null;
-    const appsUsed = existingData?.appsUsed || [];
-    if (!appsUsed.includes(appName)) {
-      appsUsed.push(appName);
-    }
-    await setDoc(docRef, {
+    const existingApps = Array.isArray(existingData?.appsUsed) ? existingData.appsUsed : [];
+    const appsUsed = existingApps.includes(appName) ? existingApps : [...existingApps, appName];
+
+    const payload: Record<string, any> = {
       uid: user.uid,
-      email: user.email,
-      displayName: user.displayName,
-      photoURL: user.photoURL,
       lastActive: serverTimestamp(),
-      appsUsed: appsUsed
-    }, { merge: true });
+      appsUsed
+    };
+
+    if (user.email) payload.email = user.email;
+    if (user.displayName) payload.displayName = user.displayName;
+    if (user.photoURL) payload.photoURL = user.photoURL;
+
+    await setDoc(docRef, payload, { merge: true });
   } catch (error) {
     console.error('Ecosystem Sync Failed:', error);
   }

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   auth, db 
 } from './firebase';
@@ -223,7 +223,8 @@ export default function App() {
   const [userData, setUserData] = useState<UserData | null>(null);
   const [quests, setQuests] = useState<Quest[]>([]);
   const [activities, setActivities] = useState<Activity[]>([]);
-  const [hasPassport, setHasPassport] = useState<boolean | null>(null);
+  const prevLevelRef = useRef<number | null>(null);
+  const initializingUserRef = useRef<string | null>(null);
   const [systemStats, setSystemStats] = useState({
     agents: 0,
     quests: 0,
@@ -243,23 +244,29 @@ export default function App() {
         });
       } else {
         // If stats don't exist, perform a one-time count for the UI
-        getCountFromServer(collection(db, 'users')).then(snap => {
-          setSystemStats(prev => ({ ...prev, agents: snap.data().count }));
-        });
+        getCountFromServer(collection(db, 'users'))
+          .then(snap => {
+            setSystemStats(prev => ({ ...prev, agents: snap.data().count }));
+          })
+          .catch(() => {});
         
         // Try to initialize as admin
         if (user?.email === "jayvenkatesanmeenakshi@gmail.com") {
-          getCountFromServer(collection(db, 'users')).then(snap => {
-            setDoc(statsRef, { userCount: snap.data().count, questCount: 0, xpTotal: 0 });
-          });
+          getCountFromServer(collection(db, 'users'))
+            .then(snap => {
+              return setDoc(statsRef, { userCount: snap.data().count, questCount: 0, xpTotal: 0 });
+            })
+            .catch(() => {});
         }
       }
     }, (err) => {
       console.warn('Global stats snapshot failed, falling back to count query:', err);
       // Fallback to count query if snapshot fails (e.g. permission denied on doc)
-      getCountFromServer(collection(db, 'users')).then(snap => {
-        setSystemStats(prev => ({ ...prev, agents: snap.data().count }));
-      });
+      getCountFromServer(collection(db, 'users'))
+        .then(snap => {
+          setSystemStats(prev => ({ ...prev, agents: snap.data().count }));
+        })
+        .catch(() => {});
     });
 
     return () => unsub();
@@ -335,34 +342,13 @@ export default function App() {
       setUser(u);
       if (u) {
         syncEcosystemUser(u, 'GrindOS');
-        // Check for Passport in both common collection names to be safe
-        const passportRef = doc(db, 'passport', u.uid);
-        const passportsRef = doc(db, 'passports', u.uid);
-        
-        onSnapshot(passportRef, async (snap) => {
-          if (snap.exists()) {
-            setHasPassport(true);
-          } else {
-            try {
-              const pSnap = await getDoc(passportsRef);
-              if (pSnap.exists()) {
-                setHasPassport(true);
-              } else {
-                // Final check: does the user doc have passport data?
-                // We'll rely on the Data Listener's sync as well
-                setHasPassport(prev => prev === true ? true : false);
-              }
-            } catch {
-              setHasPassport(prev => prev === true ? true : false);
-            }
-          }
-        });
       } else {
+        prevLevelRef.current = null;
+        initializingUserRef.current = null;
         setUserData(null);
         setQuests([]);
         setActivities([]);
         setLoading(false);
-        setHasPassport(null);
       }
     });
     return unsubscribe;
@@ -381,24 +367,26 @@ export default function App() {
       const data = userSnapshot.data() as UserData | undefined;
       
       if (userSnapshot.exists() && data?.level !== undefined) {
-        if (userData && data.level > userData.level) {
+        if (prevLevelRef.current !== null && data.level > prevLevelRef.current) {
           setShowLevelUp(true);
           setTimeout(() => setShowLevelUp(false), 3000);
         }
+        prevLevelRef.current = data.level;
         setUserData(data);
-        if (data.passport) {
-          setHasPassport(true);
-        }
-      } else {
+        setLoading(false);
+      } else if (initializingUserRef.current !== user.uid) {
+        initializingUserRef.current = user.uid;
         console.log('Initializing or completing user profile...');
         // Initialize new user or complete partial ecosystem profile
+        const existingApps = Array.isArray(data?.appsUsed) ? data.appsUsed : [];
+        const appsUsed = existingApps.includes('GrindOS') ? existingApps : [...existingApps, 'GrindOS'];
         const initialData: any = {
-          username: user.displayName || 'Player',
+          username: user.displayName || data?.username || 'Player',
           level: 1,
           xp: 0,
           streak: 0,
           lastActive: serverTimestamp(),
-          appsUsed: ['GrindOS'],
+          appsUsed,
           stats: {
             knowledge: 0,
             skill: 0,
@@ -406,20 +394,20 @@ export default function App() {
             creation: 0,
             discipline: 0
           },
-          createdAt: serverTimestamp()
+          createdAt: data?.createdAt || serverTimestamp()
         };
         // Use merge: true to preserve ecosystem fields like appsUsed
         setDoc(userDocRef, initialData, { merge: true }).then(() => {
-          // Increment global user count
+          // Increment global user count once
           updateDoc(doc(db, 'system_stats', 'global'), {
             userCount: increment(1)
           }).catch(e => console.warn('Failed to increment global user count:', e));
         }).catch(err => {
+          initializingUserRef.current = null;
           console.error('Failed to initialize user:', err);
           handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`, setSystemError, setLoading);
         });
       }
-      setLoading(false);
     }, (error) => {
       console.error('User Snapshot Error:', error);
       handleFirestoreError(error, OperationType.GET, `users/${user.uid}`, setSystemError, setLoading);
@@ -463,22 +451,81 @@ export default function App() {
     const [searchParams] = useSearchParams();
     const authToken = searchParams.get('auth_token');
     const passportId = searchParams.get('passport_id');
+    const errorParam = searchParams.get('error');
+    const errorDesc = searchParams.get('error_description');
+    const cancelledParam = searchParams.get('cancelled') || searchParams.get('canceled');
+    const statusParam = searchParams.get('status');
+    const processedRef = useRef<string | null>(null);
 
     useEffect(() => {
-      if (authToken) {
-        signInWithCustomToken(auth, authToken)
-          .then(() => {
-            navigate('/');
-          })
-          .catch((err) => {
-            console.error('Passport Auth Failed:', err);
-            setSystemError(`Passport authentication failed: ${err.message}`);
-            navigate('/');
-          });
-      } else {
-        navigate('/');
-      }
-    }, [authToken, passportId]);
+      const key = `${passportId ?? ''}:${authToken ?? ''}:${errorParam ?? ''}:${cancelledParam ?? ''}:${statusParam ?? ''}`;
+      if (processedRef.current === key) return;
+      processedRef.current = key;
+
+      let active = true;
+
+      const processCallback = async () => {
+        if (cancelledParam === 'true' || statusParam === 'cancelled' || errorParam === 'access_denied') {
+          if (active) {
+            setSystemError('Passport sign-in was cancelled. You can return to Passport to sign in anytime.');
+            navigate('/', { replace: true });
+          }
+          return;
+        }
+
+        if (errorParam) {
+          if (active) {
+            setSystemError(`Passport authentication error: ${errorDesc || errorParam}`);
+            navigate('/', { replace: true });
+          }
+          return;
+        }
+
+        if (!authToken) {
+          if (active) {
+            if (passportId) {
+              setSystemError('Invalid Passport callback state: missing authentication token.');
+            } else if (!auth.currentUser) {
+              setSystemError('Invalid callback access: no Passport authentication token was provided.');
+            }
+            navigate('/', { replace: true });
+          }
+          return;
+        }
+
+        try {
+          setLoading(true);
+          const credential = await signInWithCustomToken(auth, authToken);
+
+          if (passportId && credential.user.uid !== passportId) {
+            await signOut(auth);
+            throw new Error('Passport identity mismatch: callback UID does not match verified token.');
+          }
+
+          if (active) {
+            setSystemError(null);
+            navigate('/', { replace: true });
+          }
+        } catch (err: any) {
+          console.error('Passport Auth Failed:', err);
+          if (active) {
+            const code = err?.code || '';
+            const detail =
+              code === 'auth/invalid-custom-token' || code === 'auth/custom-token-mismatch'
+                ? 'Passport token is invalid or expired. Please sign in through Passport again.'
+                : err?.message || 'Unable to verify Passport authentication.';
+            setSystemError(`Passport authentication failed: ${detail}`);
+            setLoading(false);
+            navigate('/', { replace: true });
+          }
+        }
+      };
+
+      processCallback();
+      return () => {
+        active = false;
+      };
+    }, [authToken, passportId, errorParam, errorDesc, cancelledParam, statusParam]);
 
     return (
       <div className="min-h-screen bg-black flex flex-col items-center justify-center gap-6 p-6">
@@ -497,7 +544,15 @@ export default function App() {
     );
   };
 
-  const handleLogout = () => signOut(auth);
+  const handleLogout = async () => {
+    try {
+      localStorage.removeItem('passport_session');
+      setSystemError(null);
+      await signOut(auth);
+    } catch (err) {
+      console.error('Logout failed:', err);
+    }
+  };
 
   const addXP = async (amount: number, action: string, statKey?: keyof UserData['stats']) => {
     if (!user || !userData) return;
@@ -657,96 +712,6 @@ export default function App() {
     return userData.streak + (nodeEngagement > 1 ? nodeEngagement - 1 : 0);
   }, [userData]);
 
-  if (systemError) {
-    return (
-      <div className="min-h-screen bg-black text-white flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-zinc-950 border border-rose-900/50 p-8 rounded-2xl text-center space-y-4">
-          <ShieldAlert className="w-12 h-12 text-rose-500 mx-auto" />
-          <h1 className="text-xl font-bold">System Error</h1>
-          <p className="text-zinc-400 text-sm">{systemError}</p>
-          <div className="flex flex-col gap-3">
-            <button 
-              onClick={() => {
-                setSystemError(null);
-                handleLogin();
-              }}
-              className="w-full py-3 bg-blue-600 hover:bg-blue-500 rounded-xl font-bold transition-colors text-sm"
-            >
-              Return to Passport
-            </button>
-            <button 
-              onClick={() => window.location.reload()}
-              className="w-full py-3 bg-zinc-900 hover:bg-zinc-800 rounded-xl font-bold transition-colors text-sm border border-zinc-800"
-            >
-              Reboot App
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (dbError) {
-    return (
-      <div className="min-h-screen bg-black text-white flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-zinc-950 border border-rose-900/50 p-8 rounded-2xl text-center space-y-4">
-          <ShieldAlert className="w-12 h-12 text-rose-500 mx-auto" />
-          <h1 className="text-xl font-bold">Configuration Error</h1>
-          <p className="text-zinc-400 text-sm">{dbError}</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (loading || (user && hasPassport === null)) {
-    return (
-      <div className="min-h-screen bg-black flex flex-col items-center justify-center gap-6 p-6">
-        <div className="relative">
-          <motion.div 
-            animate={{ rotate: 360 }}
-            transition={{ duration: 1, repeat: Infinity, ease: "linear" }}
-            className="w-16 h-16 border-4 border-blue-500 border-t-transparent rounded-full shadow-[0_0_20px_rgba(59,130,246,0.3)]"
-          />
-          <Zap className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-6 h-6 text-blue-500 animate-pulse" />
-        </div>
-        
-        <div className="text-center space-y-2">
-          <p className="text-white font-bold tracking-tighter text-xl">GrindOS</p>
-          <p className="text-zinc-500 font-mono text-[10px] animate-pulse uppercase tracking-[0.2em]">
-            {user ? "Synchronizing Neural Link..." : "Booting Core Systems..."}
-          </p>
-        </div>
-
-        {user && (
-          <motion.div 
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ delay: 5 }}
-            className="mt-8 p-4 bg-zinc-900/50 border border-zinc-800 rounded-xl max-w-xs text-center"
-          >
-            <p className="text-xs text-zinc-400 mb-4 leading-relaxed">
-              Connection taking longer than expected. This usually means Firestore is not yet initialized in your console.
-            </p>
-            <div className="flex flex-col gap-2">
-              <button 
-                onClick={() => setLoading(false)}
-                className="w-full py-2 bg-zinc-800 hover:bg-zinc-700 text-white text-[10px] font-bold rounded-lg transition-all"
-              >
-                FORCE START DASHBOARD
-              </button>
-              <button 
-                onClick={() => signOut(auth)}
-                className="w-full py-2 text-zinc-500 hover:text-rose-400 text-[10px] font-bold transition-all"
-              >
-                SIGN OUT & RETRY
-              </button>
-            </div>
-          </motion.div>
-        )}
-      </div>
-    );
-  }
-
   const handleDownloadLogo = () => {
     const svgData = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#3b82f6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polygon points='13 2 3 14 12 14 11 22 21 10 12 10 13 2'></polygon></svg>`;
     const canvas = document.createElement('canvas');
@@ -778,6 +743,99 @@ export default function App() {
   };
 
   const DashboardContent = () => {
+    if (systemError) {
+      return (
+        <div className="min-h-screen bg-black text-white flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-zinc-950 border border-rose-900/50 p-8 rounded-2xl text-center space-y-4">
+            <ShieldAlert className="w-12 h-12 text-rose-500 mx-auto" />
+            <h1 className="text-xl font-bold">Authentication Notice</h1>
+            <p className="text-zinc-400 text-sm">{systemError}</p>
+            <div className="flex flex-col gap-3">
+              <button 
+                onClick={() => {
+                  setSystemError(null);
+                  handleLogin();
+                }}
+                className="w-full py-3 bg-blue-600 hover:bg-blue-500 rounded-xl font-bold transition-colors text-sm"
+              >
+                Login with Passport
+              </button>
+              <button 
+                onClick={() => {
+                  setSystemError(null);
+                  navigate('/', { replace: true });
+                }}
+                className="w-full py-3 bg-zinc-900 hover:bg-zinc-800 rounded-xl font-bold transition-colors text-sm border border-zinc-800"
+              >
+                Return to GrindOS
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (dbError) {
+      return (
+        <div className="min-h-screen bg-black text-white flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-zinc-950 border border-rose-900/50 p-8 rounded-2xl text-center space-y-4">
+            <ShieldAlert className="w-12 h-12 text-rose-500 mx-auto" />
+            <h1 className="text-xl font-bold">Configuration Error</h1>
+            <p className="text-zinc-400 text-sm">{dbError}</p>
+          </div>
+        </div>
+      );
+    }
+
+    if (loading) {
+      return (
+        <div className="min-h-screen bg-black flex flex-col items-center justify-center gap-6 p-6">
+          <div className="relative">
+            <motion.div 
+              animate={{ rotate: 360 }}
+              transition={{ duration: 1, repeat: Infinity, ease: "linear" }}
+              className="w-16 h-16 border-4 border-blue-500 border-t-transparent rounded-full shadow-[0_0_20px_rgba(59,130,246,0.3)]"
+            />
+            <Zap className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-6 h-6 text-blue-500 animate-pulse" />
+          </div>
+          
+          <div className="text-center space-y-2">
+            <p className="text-white font-bold tracking-tighter text-xl">GrindOS</p>
+            <p className="text-zinc-500 font-mono text-[10px] animate-pulse uppercase tracking-[0.2em]">
+              {user ? "Synchronizing Neural Link..." : "Booting Core Systems..."}
+            </p>
+          </div>
+
+          {user && (
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ delay: 5 }}
+              className="mt-8 p-4 bg-zinc-900/50 border border-zinc-800 rounded-xl max-w-xs text-center"
+            >
+              <p className="text-xs text-zinc-400 mb-4 leading-relaxed">
+                Connection taking longer than expected. This usually means Firestore is not yet initialized in your console.
+              </p>
+              <div className="flex flex-col gap-2">
+                <button 
+                  onClick={() => setLoading(false)}
+                  className="w-full py-2 bg-zinc-800 hover:bg-zinc-700 text-white text-[10px] font-bold rounded-lg transition-all"
+                >
+                  FORCE START DASHBOARD
+                </button>
+                <button 
+                  onClick={handleLogout}
+                  className="w-full py-2 text-zinc-500 hover:text-rose-400 text-[10px] font-bold transition-all"
+                >
+                  SIGN OUT & RETRY
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </div>
+      );
+    }
+
     if (!user) {
       return (
         <div className="min-h-screen bg-black text-white selection:bg-blue-500/30 overflow-x-hidden">
@@ -970,36 +1028,6 @@ export default function App() {
       );
     }
 
-    if (user && hasPassport === false) {
-      return (
-        <div className="min-h-screen bg-black text-white flex flex-col items-center justify-center p-6 text-center">
-          <div className="w-24 h-24 mb-8 bg-indigo-500/10 rounded-full flex items-center justify-center border border-indigo-500/20">
-            <ShieldAlert className="w-12 h-12 text-indigo-500" />
-          </div>
-          <h1 className="text-4xl font-black italic uppercase tracking-tighter mb-4">Passport Required</h1>
-          <p className="text-zinc-400 max-w-md mb-8 leading-relaxed">
-            GrindOS is part of the StarVortexAI ecosystem. To access this system, you must first initialize your global identity in the Passport node.
-          </p>
-          <div className="flex flex-col gap-4 w-full max-w-xs">
-            <a 
-              href="https://passport.starvortexai.com" 
-              target="_blank" 
-              rel="noopener noreferrer"
-              className="px-8 py-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded shadow-lg shadow-indigo-500/20 transition-all uppercase tracking-tight italic text-center"
-            >
-              Visit passport.starvortexai.com
-            </a>
-            <button 
-              onClick={() => signOut(auth)}
-              className="text-zinc-500 hover:text-white text-xs font-mono uppercase tracking-widest transition-colors"
-            >
-              [ Sign Out ]
-            </button>
-          </div>
-        </div>
-      );
-    }
-
     return (
       <div className="min-h-screen bg-black text-zinc-100 font-sans selection:bg-blue-500/30 text-white selection:bg-blue-500/30 overflow-x-hidden">
         <header className="sticky top-0 z-50 bg-black/80 backdrop-blur-md border-b border-zinc-900 px-4 py-3 text-zinc-100 selection:bg-blue-500/30">
@@ -1048,7 +1076,7 @@ export default function App() {
                   <span className="font-bold">{ecosystemStreak} Day Streak</span>
                 </div>
                 <div className="text-xs font-mono text-zinc-500 uppercase">
-                  {userData?.xp % XP_PER_LEVEL} / {XP_PER_LEVEL} XP
+                  {(userData?.xp || 0) % XP_PER_LEVEL} / {XP_PER_LEVEL} XP
                 </div>
               </div>
             </div>
