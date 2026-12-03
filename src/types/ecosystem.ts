@@ -15,6 +15,22 @@ export interface CoreStats {
 
 export type QuestTier = 'daily' | 'focus' | 'boss';
 
+export interface PassFlags {
+  doubleXp: boolean;
+  statSurge: boolean;
+  vip: boolean;
+}
+
+export interface ExternalXpEvent {
+  id: string;
+  sourceApp: string;
+  category: CoreAttributeKey;
+  baseXp: number;
+  shards?: number;
+  label: string;
+  createdAt: number;
+}
+
 export interface EcosystemUserDoc {
   uid: string;
   email: string;
@@ -29,7 +45,30 @@ export interface EcosystemUserDoc {
   rank: string;
   titles?: string[];
   achievements: number;
+  shards: number;
+  passes: PassFlags;
+  externalXpQueue?: ExternalXpEvent[];
   stats: CoreStats;
+}
+
+export interface PublicProfile {
+  uid: string;
+  displayName: string;
+  photoURL: string | null;
+  rank: string;
+  activeTitle: string;
+  titles: string[];
+  level: number;
+  xp: number;
+  streak: number;
+  achievements: number;
+  stats: CoreStats;
+  appsUsed: string[];
+  isPassHolder: boolean;
+  hasVip: boolean;
+  vipAura?: 'indigo' | 'emerald' | 'amber' | 'rose';
+  bio: string;
+  updatedAt?: unknown;
 }
 
 export interface Quest {
@@ -39,7 +78,7 @@ export interface Quest {
   tier: QuestTier;
   category: string;
   attribute: CoreAttributeKey;
-  xpReward: number; // base XP for the quest tier
+  xpReward: number;
   completed: boolean;
   completedAt: unknown;
   createdAt: unknown;
@@ -61,7 +100,8 @@ export interface ActivityLog {
   action: string;
   attribute?: CoreAttributeKey;
   xpGained: number;
-  source: 'quest' | 'habit' | 'focus' | 'penalty' | 'ecosystem';
+  shardsGained?: number;
+  source: 'quest' | 'habit' | 'focus' | 'penalty' | 'ecosystem' | 'bridge' | 'shop';
   timestamp: unknown;
 }
 
@@ -77,6 +117,66 @@ export interface GrindOSPreferences {
   lastRestDate: string | null;
   bossQuestsCompleted: number;
   focusCyclesCompleted: number;
+  xpBoostExpiresAt: number | null;
+  questSkipTokens: number;
+  following: string[];
+  processedBridgeIds: string[];
+  vipAura: 'indigo' | 'emerald' | 'amber' | 'rose';
+}
+
+export type ReactionType = 'boost' | 'fire' | 'gg';
+
+export type FeedPostType = 'pulse' | 'quest' | 'boss' | 'level_up' | 'rank_up' | 'bridge';
+
+export interface FeedPost {
+  id: string;
+  authorUid: string;
+  authorName: string;
+  authorPhotoURL: string | null;
+  authorRank: string;
+  authorTitle: string;
+  authorLevel: number;
+  authorIsPassHolder: boolean;
+  authorHasVip: boolean;
+  type: FeedPostType;
+  attribute?: CoreAttributeKey;
+  content: string;
+  xpDelta?: number;
+  shardsDelta?: number;
+  sourceApp?: string;
+  reactionCounts: {
+    boost: number;
+    fire: number;
+    gg: number;
+  };
+  commentCount: number;
+  createdAt: number;
+}
+
+export interface FeedComment {
+  id: string;
+  postId: string;
+  authorUid: string;
+  authorName: string;
+  authorRank: string;
+  content: string;
+  createdAt: number;
+}
+
+export interface ChallengeItem {
+  id: string;
+  title: string;
+  description: string;
+  category: CoreAttributeKey;
+  durationDays: number;
+  rewardXp: number;
+  rewardShards: number;
+  mode: 'Squad' | '1v1';
+  isPrivate?: boolean;
+  creatorUid?: string;
+  creatorName?: string;
+  participants: string[];
+  createdAt: number;
 }
 
 export interface VortexRankTier {

@@ -2,6 +2,7 @@ import {
   AchievementDef,
   CoreAttributeKey,
   CoreStats,
+  PassFlags,
   QuestTier,
   VortexRankTier,
 } from '../types/ecosystem';
@@ -104,6 +105,7 @@ export const QUEST_TIERS: Record<
     maxXp: number;
     defaultXp: number;
     attributeGain: number;
+    shardReward: number;
     description: string;
   }
 > = {
@@ -114,7 +116,8 @@ export const QUEST_TIERS: Record<
     maxXp: 100,
     defaultXp: 75,
     attributeGain: 1,
-    description: 'Core daily execution (50–100 Base XP).',
+    shardReward: 15,
+    description: 'Core daily execution (50–100 Base XP · +15 Shards).',
   },
   focus: {
     label: 'Deep Focus / Training',
@@ -123,7 +126,8 @@ export const QUEST_TIERS: Record<
     maxXp: 350,
     defaultXp: 250,
     attributeGain: 2,
-    description: 'Sustained deep work or training sprint (200–350 Base XP).',
+    shardReward: 40,
+    description: 'Sustained deep work or training sprint (200–350 Base XP · +40 Shards).',
   },
   boss: {
     label: 'Boss Quest',
@@ -132,13 +136,25 @@ export const QUEST_TIERS: Record<
     maxXp: 2500,
     defaultXp: 1500,
     attributeGain: 5,
-    description: 'Major milestone, exam, launch, or tournament (1,000–2,500 Base XP).',
+    shardReward: 120,
+    description: 'Major milestone, exam, launch, or tournament (1,000–2,500 Base XP · +120 Shards).',
   },
 };
 
+export const MYSTERY_CRATE_TITLES = [
+  'Void Strider',
+  'Lattice Phantom',
+  'Astral Ronin',
+  'Starforged',
+  'Quantum Tactician',
+  'Apex Grinder',
+  'Nebula Architect',
+  'Iron Sovereign',
+];
+
 const STANDARD_RANK_NAMES = new Set([
   ...VORTEX_RANKS.map((r) => r.name),
-  'Initiate', // legacy standard rank name from v1 so users upgrade cleanly to Sector tiers
+  'Initiate',
 ]);
 
 export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
@@ -308,7 +324,6 @@ export function computeVortexRank(
 ): string {
   const safeLevel = Math.max(1, Math.floor(level));
 
-  // Respect special/founder/admin ranks outside standard progression ladder
   if (
     existingRank &&
     existingRank.trim().length > 0 &&
@@ -320,7 +335,6 @@ export function computeVortexRank(
   const sectorTier = getSectorTierForLevel(safeLevel);
   const computedIndex = VORTEX_RANKS.findIndex((r) => r.name === sectorTier.name);
 
-  // Never downgrade an already higher standard rank
   const existingIndex =
     existingRank && existingRank !== 'Initiate'
       ? VORTEX_RANKS.findIndex((r) => r.name === existingRank)
@@ -350,7 +364,6 @@ export function computeNextRankProgress(
   const idx = VORTEX_RANKS.findIndex((r) => r.name === currentRank);
   const isSpecialRank = idx === -1 && currentRank !== 'Initiate';
 
-  // Even for special ranks, track Sector progression cleanly using level
   const effectiveIdx =
     idx >= 0
       ? idx
@@ -386,25 +399,38 @@ export function computeNextRankProgress(
 }
 
 /**
- * RPG XP Multiplier Formula:
- * earnedXP = Math.round(baseXP * sectorMultiplier * (1 + Math.min(streak * 0.05, 0.50)))
+ * Unified RPG XP Multiplier Formula:
+ * earnedXP = Math.round(baseXP * sectorMultiplier * (1 + min(streak * 0.05, 0.50)) * boostMultiplier)
  */
 export function calculateEarnedXP(params: {
   baseXp: number;
   level: number;
   streak: number;
+  hasDoubleXpPass?: boolean;
+  hasTempXpBoost?: boolean;
 }): {
   earnedXP: number;
   baseXp: number;
   sectorMultiplier: number;
   streakBonusRate: number;
   streakBonusPercent: number;
+  boostMultiplier: number;
 } {
   const baseXp = Math.max(1, Math.round(params.baseXp));
   const sectorMultiplier = getSectorTierForLevel(params.level).multiplier;
   const safeStreak = Math.max(0, Math.floor(params.streak));
   const streakBonusRate = Math.min(safeStreak * 0.05, 0.5);
-  const earnedXP = Math.round(baseXp * sectorMultiplier * (1 + streakBonusRate));
+
+  let boostMultiplier = 1;
+  if (params.hasDoubleXpPass && params.hasTempXpBoost) {
+    boostMultiplier = 2.5; // Pass + F2P Overdrive stack
+  } else if (params.hasDoubleXpPass || params.hasTempXpBoost) {
+    boostMultiplier = 2;
+  }
+
+  const earnedXP = Math.round(
+    baseXp * sectorMultiplier * (1 + streakBonusRate) * boostMultiplier
+  );
 
   return {
     earnedXP,
@@ -412,7 +438,14 @@ export function calculateEarnedXP(params: {
     sectorMultiplier,
     streakBonusRate,
     streakBonusPercent: Math.round(streakBonusRate * 100),
+    boostMultiplier,
   };
+}
+
+export function calculateAttributeGain(baseGain: number, hasStatSurgePass?: boolean): number {
+  const safeBase = Math.max(0, Math.round(baseGain));
+  if (safeBase === 0) return 0;
+  return hasStatSurgePass ? Math.max(1, Math.round(safeBase * 1.5)) : safeBase;
 }
 
 export function computeStreakAdvance(params: {
@@ -448,7 +481,6 @@ export function computeStreakAdvance(params: {
   if (currentStreak === 0 || lastStreakDate === yesterday || lastRestDate === yesterday) {
     nextStreak = currentStreak + 1;
   } else if (currentStreak > 0 && nextShields > 0) {
-    // Gentle Streak Shield protects missed days during exams or tournaments
     nextShields -= 1;
     nextStreak = currentStreak + 1;
     shieldUsed = true;
@@ -503,7 +535,6 @@ export function evaluateAchievementsAndTitles(ctx: {
     titleSet.add(ctx.rank);
   }
 
-  // Unlock Sector milestone titles up to the user's current level
   for (const tier of VORTEX_RANKS) {
     if (ctx.level >= tier.minLevel) {
       titleSet.add(tier.rewardTitle);
@@ -522,6 +553,55 @@ export function evaluateAchievementsAndTitles(ctx: {
   };
 }
 
+export function rollMysteryTitle(existingTitles: string[]): string {
+  const existingSet = new Set(existingTitles);
+  const available = MYSTERY_CRATE_TITLES.filter((t) => !existingSet.has(t));
+  const pool = available.length > 0 ? available : MYSTERY_CRATE_TITLES;
+  const idx = Math.floor(Math.random() * pool.length);
+  return pool[idx];
+}
+
+export function generateQuestBreakdown(
+  goal: string,
+  category: string
+): {
+  title: string;
+  tier: QuestTier;
+  type: 'main' | 'side';
+  xpReward: number;
+  category: string;
+  attribute: CoreAttributeKey;
+}[] {
+  const cleanGoal = goal.trim().slice(0, 80) || 'Core Objective';
+  const attr = mapCategoryToAttribute(category);
+  return [
+    {
+      title: `Prep & Outline: ${cleanGoal}`,
+      tier: 'daily',
+      type: 'side',
+      xpReward: 75,
+      category,
+      attribute: attr,
+    },
+    {
+      title: `Deep Work Sprint: ${cleanGoal}`,
+      tier: 'focus',
+      type: 'main',
+      xpReward: 250,
+      category,
+      attribute: attr,
+    },
+    {
+      title: `Ship & Finalize: ${cleanGoal}`,
+      tier: 'boss',
+      type: 'main',
+      xpReward: 1200,
+      category,
+      attribute: attr,
+    },
+  ];
+}
+
 export function normalizeStats(raw?: Partial<CoreStats> | null): CoreStats {
   return {
     knowledge: typeof raw?.knowledge === 'number' && Number.isFinite(raw.knowledge) ? raw.knowledge : 0,
@@ -534,6 +614,18 @@ export function normalizeStats(raw?: Partial<CoreStats> | null): CoreStats {
     discipline:
       typeof raw?.discipline === 'number' && Number.isFinite(raw.discipline) ? raw.discipline : 0,
   };
+}
+
+export function normalizePasses(raw?: Partial<PassFlags> | null): PassFlags {
+  return {
+    doubleXp: Boolean(raw?.doubleXp),
+    statSurge: Boolean(raw?.statSurge),
+    vip: Boolean(raw?.vip),
+  };
+}
+
+export function hasAnyPass(passes?: Partial<PassFlags> | null): boolean {
+  return Boolean(passes?.doubleXp || passes?.statSurge || passes?.vip);
 }
 
 export function mapCategoryToAttribute(category: string): CoreAttributeKey {

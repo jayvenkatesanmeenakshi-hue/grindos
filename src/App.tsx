@@ -16,18 +16,22 @@ import {
   Code,
   Download,
   Dumbbell,
+  FastForward,
   Flame,
   History,
   Home,
   Layers,
+  Link2,
   ListChecks,
   LogOut,
   Pause,
   Play,
   Plus,
   RotateCcw,
+  Share2,
   Shield,
   ShieldAlert,
+  Sparkles,
   Star,
   Target,
   Timer,
@@ -50,10 +54,12 @@ import { twMerge } from 'tailwind-merge';
 import { auth, db } from './firebase';
 import {
   DEFAULT_PREFS,
+  enqueueBridgeEvent,
   fetchCrossNodeActivity,
   loadPreferences,
   savePreferences,
   syncEcosystemUser,
+  syncPublicProfile,
   writeProgressionSync,
 } from './services/ecosystemService';
 import {
@@ -71,36 +77,64 @@ import {
 import {
   CORE_ATTRIBUTES,
   QUEST_TIERS,
+  calculateAttributeGain,
   calculateEarnedXP,
   computeLevel,
   computeLevelProgress,
   computeNextRankProgress,
   computeStreakAdvance,
   computeVortexRank,
+  generateQuestBreakdown,
   getSectorTierForLevel,
   getTodayIsoDate,
   getYesterdayIsoDate,
+  hasAnyPass,
   mapCategoryToAttribute,
+  normalizePasses,
   normalizeStats,
+  rollMysteryTitle,
 } from './services/progressionEngine';
 import {
+  addPostComment,
+  createChallengeItem,
+  joinChallengeItem,
+  loadUserReactionMap,
+  publishFeedPost,
+  subscribeChallenges,
+  subscribeNeuralFeed,
+  subscribePublicProfiles,
+  toggleFeedReaction,
+} from './services/socialService';
+import {
   ActivityLog,
+  ChallengeItem,
   CoreAttributeKey,
   CrossNodeActivity,
   EcosystemUserDoc,
+  ExternalXpEvent,
+  FeedPost,
+  FeedPostType,
   GrindOSPreferences,
   Habit,
+  PassFlags,
+  PublicProfile,
   Quest,
   QuestTier,
+  ReactionType,
 } from './types/ecosystem';
 import { ProfileRanksTab } from './components/ProfileRanksTab';
 import { EcosystemTab } from './components/EcosystemTab';
+import { NeuralFeedTab } from './components/NeuralFeedTab';
+import { LeaderboardTab } from './components/LeaderboardTab';
+import { ArmoryTab } from './components/ArmoryTab';
+import { OperativeProfileModal } from './components/OperativeProfileModal';
+import { BridgeDrawer } from './components/BridgeDrawer';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-type WorkspaceTab = 'dashboard' | 'profile' | 'ecosystem';
+type WorkspaceTab = 'dashboard' | 'feed' | 'leaderboard' | 'armory' | 'profile' | 'ecosystem';
 
 enum OperationType {
   CREATE = 'create',
@@ -216,6 +250,26 @@ export default function App() {
   const [crossNode, setCrossNode] = useState<CrossNodeActivity>(DEFAULT_CROSS_NODE);
   const [usingLocalSubcollections, setUsingLocalSubcollections] = useState(false);
 
+  // Social, Leaderboard, Bridge & Economy UI state
+  const [publicProfiles, setPublicProfiles] = useState<PublicProfile[]>([]);
+  const [feedPosts, setFeedPosts] = useState<FeedPost[]>([]);
+  const [challenges, setChallenges] = useState<ChallengeItem[]>([]);
+  const [userReactions, setUserReactions] = useState<Record<string, ReactionType>>({});
+  const [usingLocalFeed, setUsingLocalFeed] = useState(false);
+  const [inspectedOperative, setInspectedOperative] = useState<PublicProfile | null>(null);
+  const [bridgeOpen, setBridgeOpen] = useState(false);
+  const [bridgeToast, setBridgeToast] = useState<{
+    message: string;
+    postDraft?: {
+      type: FeedPostType;
+      content: string;
+      xpDelta?: number;
+      shardsDelta?: number;
+      attribute?: CoreAttributeKey;
+      sourceApp?: string;
+    };
+  } | null>(null);
+
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('dashboard');
   const [loading, setLoading] = useState(true);
   const [refreshingCrossNode, setRefreshingCrossNode] = useState(false);
@@ -226,9 +280,13 @@ export default function App() {
     rankChanged: boolean;
     pointsGained: number;
   } | null>(null);
-  const [xpFeedback, setXpFeedback] = useState<{ amount: number; id: number } | null>(null);
+  const [xpFeedback, setXpFeedback] = useState<{
+    amount: number;
+    shards?: number;
+    id: number;
+  } | null>(null);
 
-  // Quest & Habit creation modals
+  // Quest, Breakdown & Habit creation modals
   const [isAddingQuest, setIsAddingQuest] = useState(false);
   const [newQuest, setNewQuest] = useState({
     title: '',
@@ -237,6 +295,10 @@ export default function App() {
     type: 'main' as 'main' | 'side',
     tier: 'daily' as QuestTier,
   });
+  const [isBreakingDown, setIsBreakingDown] = useState(false);
+  const [breakdownGoal, setBreakdownGoal] = useState('');
+  const [breakdownCategory, setBreakdownCategory] = useState('project');
+
   const [isAddingHabit, setIsAddingHabit] = useState(false);
   const [newHabit, setNewHabit] = useState({
     title: '',
@@ -255,6 +317,7 @@ export default function App() {
   const prevRankRef = useRef<string | null>(null);
   const syncedUidRef = useRef<string | null>(null);
   const preferencesRef = useRef<GrindOSPreferences>(DEFAULT_PREFERENCES);
+  const processingBridgeIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     preferencesRef.current = preferences;
@@ -271,13 +334,21 @@ export default function App() {
       syncedUidRef.current = null;
       prevLevelRef.current = null;
       prevRankRef.current = null;
+      processingBridgeIdsRef.current.clear();
       setLevelUpBanner(null);
+      setBridgeToast(null);
+      setBridgeOpen(false);
+      setInspectedOperative(null);
       setTimerRunning(false);
       setSystemError(null);
       setProfile(null);
       setQuests([]);
       setHabits([]);
       setActivities([]);
+      setPublicProfiles([]);
+      setFeedPosts([]);
+      setChallenges([]);
+      setUserReactions({});
       setCrossNode(DEFAULT_CROSS_NODE);
       setPreferences(DEFAULT_PREFERENCES);
       setActiveTab('dashboard');
@@ -295,11 +366,19 @@ export default function App() {
         syncedUidRef.current = null;
         prevLevelRef.current = null;
         prevRankRef.current = null;
+        processingBridgeIdsRef.current.clear();
         setLevelUpBanner(null);
+        setBridgeToast(null);
+        setBridgeOpen(false);
+        setInspectedOperative(null);
         setProfile(null);
         setQuests([]);
         setHabits([]);
         setActivities([]);
+        setPublicProfiles([]);
+        setFeedPosts([]);
+        setChallenges([]);
+        setUserReactions({});
         setCrossNode(DEFAULT_CROSS_NODE);
         setPreferences(DEFAULT_PREFERENCES);
         setLoading(false);
@@ -341,7 +420,11 @@ export default function App() {
           const xp = typeof raw.xp === 'number' ? raw.xp : 0;
           const level = computeLevel(xp);
           const stats = normalizeStats(raw.stats);
+          const shards = typeof raw.shards === 'number' ? Math.max(0, raw.shards) : 0;
+          const passes = normalizePasses(raw.passes);
           const rank = computeVortexRank(xp, level, raw.rank);
+          const rawQueue = Array.isArray(raw.externalXpQueue) ? raw.externalXpQueue : [];
+
           const nextProfile: EcosystemUserDoc = {
             uid: raw.uid || user.uid,
             email:
@@ -359,6 +442,9 @@ export default function App() {
             rank,
             titles: Array.isArray(raw.titles) ? raw.titles : [rank],
             achievements: typeof raw.achievements === 'number' ? raw.achievements : 0,
+            shards,
+            passes,
+            externalXpQueue: rawQueue,
             stats,
           };
 
@@ -378,6 +464,117 @@ export default function App() {
           prevRankRef.current = nextProfile.rank;
           setProfile(nextProfile);
           setLoading(false);
+          syncPublicProfile(nextProfile, preferencesRef.current).catch(() => {});
+
+          // Process Cross-App Passport Bridge queue (externalXpQueue)
+          const currentPrefs = preferencesRef.current;
+          const pendingEvents = rawQueue.filter(
+            (ev): ev is ExternalXpEvent =>
+              Boolean(ev && typeof ev.id === 'string' && typeof ev.baseXp === 'number') &&
+              !processingBridgeIdsRef.current.has(ev.id) &&
+              !currentPrefs.processedBridgeIds.includes(ev.id)
+          );
+
+          if (pendingEvents.length > 0) {
+            pendingEvents.forEach((ev) => processingBridgeIdsRef.current.add(ev.id));
+            const hasTempBoost = Boolean(
+              currentPrefs.xpBoostExpiresAt && currentPrefs.xpBoostExpiresAt > Date.now()
+            );
+
+            let totalBridgeXp = 0;
+            let totalBridgeShards = 0;
+            const bridgeStats = { ...nextProfile.stats };
+            const bridgeApps: string[] = [];
+
+            for (const ev of pendingEvents) {
+              const safeBase = Math.max(1, Math.min(5000, Math.round(ev.baseXp)));
+              const { earnedXP } = calculateEarnedXP({
+                baseXp: safeBase,
+                level: nextProfile.level,
+                streak: nextProfile.streak,
+                hasDoubleXpPass: nextProfile.passes.doubleXp,
+                hasTempXpBoost: hasTempBoost,
+              });
+              const cat: CoreAttributeKey =
+                ev.category === 'knowledge' ||
+                ev.category === 'skill' ||
+                ev.category === 'relationships' ||
+                ev.category === 'creation' ||
+                ev.category === 'discipline'
+                  ? ev.category
+                  : 'discipline';
+              const statDelta = calculateAttributeGain(1, nextProfile.passes.statSurge);
+              bridgeStats[cat] = (bridgeStats[cat] || 0) + statDelta;
+              totalBridgeXp += earnedXP;
+              totalBridgeShards +=
+                typeof ev.shards === 'number' && ev.shards >= 0
+                  ? Math.min(500, Math.round(ev.shards))
+                  : Math.max(10, Math.round(safeBase * 0.15));
+              if (typeof ev.sourceApp === 'string' && ev.sourceApp.trim()) {
+                bridgeApps.push(ev.sourceApp.trim().slice(0, 40));
+              }
+            }
+
+            const newTotalXp = nextProfile.xp + totalBridgeXp;
+            const newLevel = computeLevel(newTotalXp);
+            const bridgeLevelsGained = Math.max(0, newLevel - nextProfile.level);
+            const updatedPrefs: GrindOSPreferences = {
+              ...currentPrefs,
+              unspentAttributePoints:
+                currentPrefs.unspentAttributePoints + bridgeLevelsGained,
+              processedBridgeIds: [
+                ...currentPrefs.processedBridgeIds,
+                ...pendingEvents.map((e) => e.id),
+              ].slice(-100),
+            };
+            preferencesRef.current = updatedPrefs;
+            setPreferences(updatedPrefs);
+            savePreferences(user.uid, updatedPrefs).catch(() => {});
+
+            writeProgressionSync(
+              user,
+              {
+                xp: newTotalXp,
+                streak: nextProfile.streak,
+                shards: nextProfile.shards + totalBridgeShards,
+                passes: nextProfile.passes,
+                stats: bridgeStats,
+                bossQuestsCompleted: updatedPrefs.bossQuestsCompleted,
+                focusCyclesCompleted: updatedPrefs.focusCyclesCompleted,
+                extraApps: bridgeApps,
+                removeBridgeEvents: pendingEvents,
+              },
+              nextProfile
+            )
+              .then(async () => {
+                for (const ev of pendingEvents) {
+                  await recordActivityLog(user.uid, {
+                    action: `BRIDGE (${ev.sourceApp}): ${String(ev.label || 'Synced Milestone').slice(0, 100)}`,
+                    attribute: ev.category,
+                    xpGained: totalBridgeXp,
+                    shardsGained: totalBridgeShards,
+                    source: 'bridge',
+                  });
+                }
+                const appsLabel = Array.from(new Set(bridgeApps)).join(', ') || 'Ecosystem Node';
+                setBridgeToast({
+                  message: `Neural Sync: +${totalBridgeXp} XP & +${totalBridgeShards} Shards from ${appsLabel}!`,
+                  postDraft: {
+                    type: 'bridge',
+                    content:
+                      pendingEvents[0]?.label ||
+                      `Synced +${totalBridgeXp} XP from ${appsLabel} via Passport Bridge.`,
+                    xpDelta: totalBridgeXp,
+                    shardsDelta: totalBridgeShards,
+                    attribute: pendingEvents[0]?.category,
+                    sourceApp: appsLabel,
+                  },
+                });
+              })
+              .catch(() => {
+                pendingEvents.forEach((ev) => processingBridgeIdsRef.current.delete(ev.id));
+              });
+          }
         }
       },
       (err) => {
@@ -409,8 +606,27 @@ export default function App() {
       setActivities(list);
     });
 
+    const unsubPublicProfiles = subscribePublicProfiles((list) => {
+      if (active) setPublicProfiles(list);
+    });
+
+    const unsubFeed = subscribeNeuralFeed((list, isFallback) => {
+      if (!active) return;
+      setUsingLocalFeed(isFallback);
+      setFeedPosts(list);
+    });
+
+    const unsubChallenges = subscribeChallenges((list) => {
+      if (active) setChallenges(list);
+    });
+
+    setUserReactions(loadUserReactionMap(user.uid));
+
     loadPreferences(user.uid).then((prefs) => {
-      if (active) setPreferences(prefs);
+      if (active) {
+        preferencesRef.current = prefs;
+        setPreferences(prefs);
+      }
     });
 
     fetchCrossNodeActivity(user.uid).then((activity) => {
@@ -423,12 +639,16 @@ export default function App() {
       unsubQuests();
       unsubHabits();
       unsubActivities();
+      unsubPublicProfiles();
+      unsubFeed();
+      unsubChallenges();
     };
   }, [user]);
 
   const applyProgressionDelta = useCallback(
     async (opts: {
       xpDelta: number;
+      shardsDelta?: number;
       attribute?: CoreAttributeKey;
       attributeDelta?: number;
       actionLabel: string;
@@ -437,6 +657,10 @@ export default function App() {
       questsCompletedOverride?: number;
       bossQuestIncrement?: number;
       focusCycleIncrement?: number;
+      broadcastHint?: {
+        type: FeedPostType;
+        content: string;
+      };
     }) => {
       if (!user || !profile) return;
 
@@ -448,8 +672,12 @@ export default function App() {
 
       const nextStats = { ...profile.stats };
       if (opts.attribute) {
-        const delta = opts.attributeDelta ?? 1;
-        nextStats[opts.attribute] = Math.max(0, (nextStats[opts.attribute] || 0) + delta);
+        const rawDelta = opts.attributeDelta ?? 1;
+        const scaledDelta =
+          rawDelta > 0
+            ? calculateAttributeGain(rawDelta, profile.passes.statSurge)
+            : 0;
+        nextStats[opts.attribute] = Math.max(0, (nextStats[opts.attribute] || 0) + scaledDelta);
       }
 
       const today = getTodayIsoDate();
@@ -458,6 +686,7 @@ export default function App() {
       let nextShields = currentPrefs.streakShields;
       let nextLastStreakDate = currentPrefs.lastStreakDate;
       let shieldNotice = '';
+      let bonusStreakShards = 0;
 
       if (opts.advanceStreak) {
         const streakResult = computeStreakAdvance({
@@ -476,10 +705,13 @@ export default function App() {
             shieldNotice = ' [Shield Used]';
           } else if (streakResult.milestoneShieldEarned) {
             shieldNotice = ' [+1 Streak Shield]';
+            bonusStreakShards = 25;
           }
         }
       }
 
+      const totalShardsDelta = (opts.shardsDelta ?? 0) + bonusStreakShards;
+      const nextShards = Math.max(0, profile.shards + totalShardsDelta);
       const nextBossCount = currentPrefs.bossQuestsCompleted + (opts.bossQuestIncrement ?? 0);
       const nextFocusCount = currentPrefs.focusCyclesCompleted + (opts.focusCycleIncrement ?? 0);
       const nextUnspentPoints = currentPrefs.unspentAttributePoints + levelsGained;
@@ -514,6 +746,8 @@ export default function App() {
           {
             xp: nextXp,
             streak: nextStreak,
+            shards: nextShards,
+            passes: profile.passes,
             stats: nextStats,
             questsCompleted: completedCount,
             bossQuestsCompleted: nextBossCount,
@@ -526,11 +760,34 @@ export default function App() {
           action: `${opts.actionLabel}${shieldNotice}`,
           attribute: opts.attribute,
           xpGained: opts.xpDelta,
+          shardsGained: totalShardsDelta,
           source: opts.source,
         });
 
-        setXpFeedback({ amount: opts.xpDelta, id: Date.now() });
-        window.setTimeout(() => setXpFeedback(null), 2000);
+        setXpFeedback({
+          amount: opts.xpDelta,
+          shards: totalShardsDelta > 0 ? totalShardsDelta : undefined,
+          id: Date.now(),
+        });
+        window.setTimeout(() => setXpFeedback(null), 2200);
+
+        if (opts.broadcastHint || levelsGained > 0) {
+          setBridgeToast({
+            message:
+              levelsGained > 0
+                ? `Level ${nextLevel} reached! Share this milestone to the Neural Feed?`
+                : `Milestone cleared (+${opts.xpDelta} XP · +${totalShardsDelta} Shards)!`,
+            postDraft: {
+              type: levelsGained > 0 ? 'level_up' : opts.broadcastHint?.type || 'quest',
+              content:
+                opts.broadcastHint?.content ||
+                `Reached Level ${nextLevel} in GrindOS!`,
+              xpDelta: opts.xpDelta,
+              shardsDelta: totalShardsDelta,
+              attribute: opts.attribute,
+            },
+          });
+        }
       } catch (err) {
         setSystemError(formatFirestoreError(err, OperationType.WRITE, `users/${user.uid}`));
       }
@@ -551,16 +808,23 @@ export default function App() {
             label: 'Focus Cycle',
             attrGain: 1,
           };
+          const hasTempBoost = Boolean(
+            preferencesRef.current.xpBoostExpiresAt &&
+              preferencesRef.current.xpBoostExpiresAt > Date.now()
+          );
           const earned = profile
             ? calculateEarnedXP({
                 baseXp: preset.baseXp,
                 level: profile.level,
                 streak: profile.streak,
+                hasDoubleXpPass: profile.passes.doubleXp,
+                hasTempXpBoost: hasTempBoost,
               }).earnedXP
             : preset.baseXp;
 
           applyProgressionDelta({
             xpDelta: earned,
+            shardsDelta: presetMinutes >= 45 ? 40 : 20,
             attribute: focusAttribute,
             attributeDelta: preset.attrGain,
             actionLabel: `GRINDOS: Completed ${presetMinutes}m ${preset.label}`,
@@ -603,6 +867,17 @@ export default function App() {
     });
   };
 
+  const handleBreakdownGoal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !breakdownGoal.trim()) return;
+    const steps = generateQuestBreakdown(breakdownGoal, breakdownCategory);
+    for (const step of steps) {
+      await createQuestItem(user.uid, step);
+    }
+    setBreakdownGoal('');
+    setIsBreakingDown(false);
+  };
+
   const handleAddHabit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !newHabit.title.trim()) return;
@@ -623,13 +898,20 @@ export default function App() {
     const allMainDone =
       quest.type === 'main' && otherDailies.length > 0 && otherDailies.every((q) => q.completed);
 
-    const baseAmount =
-      quest.xpReward + (bonus ? 25 : 0) + (allMainDone ? 50 : 0);
+    const hasTempBoost = Boolean(
+      preferencesRef.current.xpBoostExpiresAt &&
+        preferencesRef.current.xpBoostExpiresAt > Date.now()
+    );
+
+    const baseAmount = quest.xpReward + (bonus ? 25 : 0) + (allMainDone ? 50 : 0);
     const { earnedXP } = calculateEarnedXP({
       baseXp: baseAmount,
       level: profile.level,
       streak: profile.streak,
+      hasDoubleXpPass: profile.passes.doubleXp,
+      hasTempXpBoost: hasTempBoost,
     });
+    const shardsEarned = tierConfig.shardReward + (bonus ? 5 : 0) + (allMainDone ? 20 : 0);
 
     const action = bonus
       ? `GRINDOS: ${quest.title} (Discipline Bonus)`
@@ -640,6 +922,7 @@ export default function App() {
     const completedCount = quests.filter((q) => q.completed).length + 1;
     await applyProgressionDelta({
       xpDelta: earnedXP,
+      shardsDelta: shardsEarned,
       attribute: quest.attribute || mapCategoryToAttribute(quest.category),
       attributeDelta: tierConfig.attributeGain + (bonus ? 1 : 0),
       actionLabel: allMainDone ? `${action} + Daily Sweep` : action,
@@ -648,7 +931,30 @@ export default function App() {
       questsCompletedOverride: completedCount,
       bossQuestIncrement: quest.tier === 'boss' ? 1 : 0,
       focusCycleIncrement: quest.tier === 'focus' ? 1 : 0,
+      broadcastHint:
+        quest.tier === 'boss'
+          ? {
+              type: 'boss',
+              content: `Cleared Boss Quest: "${quest.title}" (+${earnedXP} XP · +${shardsEarned} Shards)!`,
+            }
+          : undefined,
     });
+  };
+
+  const handleSkipQuest = async (quest: Quest) => {
+    if (!user || !profile || quest.completed) return;
+    const currentPrefs = preferencesRef.current;
+    if (currentPrefs.questSkipTokens <= 0) return;
+
+    const updatedPrefs: GrindOSPreferences = {
+      ...currentPrefs,
+      questSkipTokens: currentPrefs.questSkipTokens - 1,
+    };
+    preferencesRef.current = updatedPrefs;
+    setPreferences(updatedPrefs);
+    await savePreferences(user.uid, updatedPrefs);
+
+    await toggleQuest(quest, false);
   };
 
   const resetQuest = async (questId: string) => {
@@ -668,15 +974,22 @@ export default function App() {
     const yesterday = getYesterdayIsoDate();
     const nextHabitStreak = habit.lastCompletedDate === yesterday ? habit.streak + 1 : 1;
 
+    const hasTempBoost = Boolean(
+      preferencesRef.current.xpBoostExpiresAt &&
+        preferencesRef.current.xpBoostExpiresAt > Date.now()
+    );
     const { earnedXP } = calculateEarnedXP({
       baseXp: habit.xpReward,
       level: profile.level,
       streak: profile.streak,
+      hasDoubleXpPass: profile.passes.doubleXp,
+      hasTempXpBoost: hasTempBoost,
     });
 
     await updateHabitCompletion(user.uid, habit.id, nextHabitStreak, today);
     await applyProgressionDelta({
       xpDelta: earnedXP,
+      shardsDelta: 10,
       attribute: habit.attribute,
       attributeDelta: 1,
       actionLabel: `GRINDOS: Habit — ${habit.title}`,
@@ -699,13 +1012,20 @@ export default function App() {
       label: 'Focus Cycle',
       attrGain: 1,
     };
+    const hasTempBoost = Boolean(
+      preferencesRef.current.xpBoostExpiresAt &&
+        preferencesRef.current.xpBoostExpiresAt > Date.now()
+    );
     const { earnedXP } = calculateEarnedXP({
       baseXp: preset.baseXp,
       level: profile.level,
       streak: profile.streak,
+      hasDoubleXpPass: profile.passes.doubleXp,
+      hasTempXpBoost: hasTempBoost,
     });
     await applyProgressionDelta({
       xpDelta: earnedXP,
+      shardsDelta: presetMinutes >= 45 ? 40 : 20,
       attribute: focusAttribute,
       attributeDelta: preset.attrGain,
       actionLabel: `GRINDOS: ${presetMinutes}m ${preset.label}`,
@@ -737,6 +1057,8 @@ export default function App() {
         {
           xp: profile.xp,
           streak: profile.streak,
+          shards: profile.shards,
+          passes: profile.passes,
           stats: nextStats,
           questsCompleted: quests.filter((q) => q.completed).length,
           bossQuestsCompleted: updatedPrefs.bossQuestsCompleted,
@@ -792,7 +1114,308 @@ export default function App() {
     preferencesRef.current = next;
     setPreferences(next);
     if (!user) return { syncedToCloud: false };
-    return savePreferences(user.uid, next);
+    const res = await savePreferences(user.uid, next);
+    if (profile) {
+      syncPublicProfile(profile, next).catch(() => {});
+    }
+    return res;
+  };
+
+  // Economy Handlers (F2P Shards & P2W Passes)
+  const handleBuyShardItem = async (
+    itemId: 'boost_30m' | 'boost_1h' | 'streak_shield' | 'mystery_crate' | 'respec_token'
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (!user || !profile) return { ok: false, message: 'Sign in required.' };
+    const costs = {
+      boost_30m: 120,
+      boost_1h: 220,
+      streak_shield: 150,
+      mystery_crate: 180,
+      respec_token: 250,
+    };
+    const cost = costs[itemId];
+    if (profile.shards < cost) {
+      return { ok: false, message: 'Insufficient Vortex Shards.' };
+    }
+
+    const currentPrefs = preferencesRef.current;
+    let nextPrefs = { ...currentPrefs };
+    let nextStats = { ...profile.stats };
+    let extraTitles: string[] = [];
+    let message = 'Purchase complete.';
+
+    if (itemId === 'boost_30m' || itemId === 'boost_1h') {
+      const addMs = itemId === 'boost_30m' ? 30 * 60 * 1000 : 60 * 60 * 1000;
+      const baseTime =
+        currentPrefs.xpBoostExpiresAt && currentPrefs.xpBoostExpiresAt > Date.now()
+          ? currentPrefs.xpBoostExpiresAt
+          : Date.now();
+      nextPrefs.xpBoostExpiresAt = baseTime + addMs;
+      message =
+        itemId === 'boost_30m'
+          ? 'Activated 2x XP Boost for 30 minutes!'
+          : 'Activated 2x XP Boost for 1 hour!';
+    } else if (itemId === 'streak_shield') {
+      if (currentPrefs.streakShields >= 3) {
+        return { ok: false, message: 'You already carry the maximum of 3 Streak Shields.' };
+      }
+      nextPrefs.streakShields = currentPrefs.streakShields + 1;
+      message = 'Equipped +1 Streak Shield!';
+    } else if (itemId === 'mystery_crate') {
+      const rolledTitle = rollMysteryTitle(profile.titles || []);
+      extraTitles = [rolledTitle];
+      message = `Mystery Title Crate opened: Unlocked "${rolledTitle}"!`;
+    } else if (itemId === 'respec_token') {
+      const totalStatPoints =
+        nextStats.knowledge +
+        nextStats.skill +
+        nextStats.relationships +
+        nextStats.creation +
+        nextStats.discipline;
+      if (totalStatPoints <= 0) {
+        return { ok: false, message: 'No allocated Attribute points to respec yet.' };
+      }
+      nextStats = {
+        knowledge: 0,
+        skill: 0,
+        relationships: 0,
+        creation: 0,
+        discipline: 0,
+      };
+      nextPrefs.unspentAttributePoints = currentPrefs.unspentAttributePoints + totalStatPoints;
+      message = `Attribute Respec complete: ${totalStatPoints} points refunded to unspent pool!`;
+    }
+
+    preferencesRef.current = nextPrefs;
+    setPreferences(nextPrefs);
+    await savePreferences(user.uid, nextPrefs);
+    await writeProgressionSync(
+      user,
+      {
+        xp: profile.xp,
+        streak: profile.streak,
+        shards: profile.shards - cost,
+        passes: profile.passes,
+        stats: nextStats,
+        questsCompleted: quests.filter((q) => q.completed).length,
+        bossQuestsCompleted: nextPrefs.bossQuestsCompleted,
+        focusCyclesCompleted: nextPrefs.focusCyclesCompleted,
+        extraTitles,
+      },
+      profile
+    );
+    await recordActivityLog(user.uid, {
+      action: `ARMORY: ${message}`,
+      xpGained: 0,
+      shardsGained: -cost,
+      source: 'shop',
+    });
+    return { ok: true, message };
+  };
+
+  const handleTogglePass = async (passKey: keyof PassFlags) => {
+    if (!user || !profile) return;
+    const nextPasses: PassFlags = {
+      ...profile.passes,
+      [passKey]: !profile.passes[passKey],
+    };
+    await writeProgressionSync(
+      user,
+      {
+        xp: profile.xp,
+        streak: profile.streak,
+        shards: profile.shards,
+        passes: nextPasses,
+        stats: profile.stats,
+        questsCompleted: quests.filter((q) => q.completed).length,
+        bossQuestsCompleted: preferencesRef.current.bossQuestsCompleted,
+        focusCyclesCompleted: preferencesRef.current.focusCyclesCompleted,
+      },
+      profile
+    );
+  };
+
+  const handleBuyBundle = async (bundleId: 'xp_pack_1000' | 'skip_pack_2') => {
+    if (!user || !profile) return;
+    if (bundleId === 'xp_pack_1000') {
+      await applyProgressionDelta({
+        xpDelta: 1000,
+        shardsDelta: 50,
+        actionLabel: 'ARMORY: Claimed XP Bundle (+1,000 XP · +50 Shards)',
+        source: 'shop',
+      });
+    } else {
+      const nextPrefs: GrindOSPreferences = {
+        ...preferencesRef.current,
+        questSkipTokens: preferencesRef.current.questSkipTokens + 2,
+      };
+      preferencesRef.current = nextPrefs;
+      setPreferences(nextPrefs);
+      await savePreferences(user.uid, nextPrefs);
+      await recordActivityLog(user.uid, {
+        action: 'ARMORY: Claimed Quest Skip Pack (+2 Skip Tokens)',
+        xpGained: 0,
+        source: 'shop',
+      });
+    }
+  };
+
+  const handleUpdateVipAura = async (aura: GrindOSPreferences['vipAura']) => {
+    const nextPrefs = { ...preferencesRef.current, vipAura: aura };
+    await handleSavePreferences(nextPrefs);
+  };
+
+  // Social & Bridge Handlers
+  const handlePublishPulse = async (content: string, attribute: CoreAttributeKey) => {
+    if (!profile) return;
+    const post = await publishFeedPost(profile, preferencesRef.current, {
+      type: 'pulse',
+      content,
+      attribute,
+    });
+    setFeedPosts((prev) => [post, ...prev.filter((p) => p.id !== post.id)]);
+  };
+
+  const handleReact = async (postId: string, reaction: ReactionType) => {
+    if (!user) return;
+    const prev = userReactions[postId] || null;
+    const removing = prev === reaction;
+    setUserReactions((curr) => {
+      const next = { ...curr };
+      if (removing) delete next[postId];
+      else next[postId] = reaction;
+      return next;
+    });
+    setFeedPosts((curr) =>
+      curr.map((p) => {
+        if (p.id !== postId) return p;
+        const counts = { ...p.reactionCounts };
+        if (prev) counts[prev] = Math.max(0, counts[prev] - 1);
+        if (!removing) counts[reaction] = (counts[reaction] || 0) + 1;
+        return { ...p, reactionCounts: counts };
+      })
+    );
+    await toggleFeedReaction(postId, user.uid, reaction, prev);
+  };
+
+  const handleAddComment = async (postId: string, content: string) => {
+    if (!profile) return;
+    await addPostComment(postId, profile, content);
+    setFeedPosts((curr) =>
+      curr.map((p) => (p.id === postId ? { ...p, commentCount: p.commentCount + 1 } : p))
+    );
+  };
+
+  const handleJoinChallenge = async (challenge: ChallengeItem) => {
+    if (!user) return;
+    await joinChallengeItem(challenge, user.uid);
+    setChallenges((curr) =>
+      curr.map((c) =>
+        c.id === challenge.id && !c.participants.includes(user.uid)
+          ? { ...c, participants: [...c.participants, user.uid] }
+          : c
+      )
+    );
+  };
+
+  const handleCreateChallenge = async (input: {
+    title: string;
+    description: string;
+    category: CoreAttributeKey;
+    durationDays: number;
+    rewardXp: number;
+    rewardShards: number;
+    mode: 'Squad' | '1v1';
+    isPrivate?: boolean;
+  }) => {
+    if (!profile) return;
+    const created = await createChallengeItem(profile, input);
+    setChallenges((curr) => [created, ...curr.filter((c) => c.id !== created.id)]);
+  };
+
+  const handleToggleFollow = async (targetUid: string) => {
+    if (!user || targetUid === user.uid) return;
+    const currentFollowing = preferencesRef.current.following;
+    const nextFollowing = currentFollowing.includes(targetUid)
+      ? currentFollowing.filter((id) => id !== targetUid)
+      : [...currentFollowing, targetUid];
+    await handleSavePreferences({ ...preferencesRef.current, following: nextFollowing });
+  };
+
+  const handleInspectOperative = (uid: string) => {
+    const found = publicProfiles.find((p) => p.uid === uid);
+    if (found) {
+      setInspectedOperative(found);
+      return;
+    }
+    if (profile && profile.uid === uid) {
+      setInspectedOperative({
+        uid: profile.uid,
+        displayName: profile.displayName || 'Operative',
+        photoURL: profile.photoURL,
+        rank: profile.rank,
+        activeTitle: preferencesRef.current.activeTitle || profile.rank,
+        titles: profile.titles || [profile.rank],
+        level: profile.level,
+        xp: profile.xp,
+        streak: profile.streak,
+        achievements: profile.achievements,
+        stats: profile.stats,
+        appsUsed: profile.appsUsed || ['GrindOS'],
+        isPassHolder: hasAnyPass(profile.passes),
+        hasVip: Boolean(profile.passes.vip),
+        vipAura: preferencesRef.current.vipAura,
+        bio: preferencesRef.current.bio,
+      });
+      return;
+    }
+    const postAuthor = feedPosts.find((p) => p.authorUid === uid);
+    if (postAuthor) {
+      setInspectedOperative({
+        uid: postAuthor.authorUid,
+        displayName: postAuthor.authorName,
+        photoURL: postAuthor.authorPhotoURL,
+        rank: postAuthor.authorRank,
+        activeTitle: postAuthor.authorTitle,
+        titles: [postAuthor.authorRank, postAuthor.authorTitle],
+        level: postAuthor.authorLevel,
+        xp: 0,
+        streak: 0,
+        achievements: 0,
+        stats: { knowledge: 0, skill: 0, relationships: 0, creation: 0, discipline: 0 },
+        appsUsed: ['GrindOS'],
+        isPassHolder: postAuthor.authorIsPassHolder,
+        hasVip: postAuthor.authorHasVip,
+        bio: '',
+      });
+    }
+  };
+
+  const handleSimulateBridgeEvent = async (input: {
+    sourceApp: string;
+    category: CoreAttributeKey;
+    baseXp: number;
+    label: string;
+  }) => {
+    if (!user) return;
+    await enqueueBridgeEvent(user, {
+      id: `${input.sourceApp.toLowerCase()}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      sourceApp: input.sourceApp,
+      category: input.category,
+      baseXp: input.baseXp,
+      shards: Math.max(15, Math.round(input.baseXp * 0.15)),
+      label: input.label,
+      createdAt: Date.now(),
+    });
+  };
+
+  const handleBroadcastDraft = async () => {
+    if (!profile || !bridgeToast?.postDraft) return;
+    const draft = bridgeToast.postDraft;
+    const post = await publishFeedPost(profile, preferencesRef.current, draft);
+    setFeedPosts((prev) => [post, ...prev.filter((p) => p.id !== post.id)]);
+    setBridgeToast(null);
+    setActiveTab('feed');
   };
 
   const handleRefreshCrossNode = async () => {
@@ -956,6 +1579,34 @@ export default function App() {
   const DashboardContent = () => {
     const today = getTodayIsoDate();
 
+    const hasTempXpBoost = Boolean(
+      preferences.xpBoostExpiresAt && preferences.xpBoostExpiresAt > Date.now()
+    );
+
+    const mergedPublicProfiles = useMemo(() => {
+      if (!profile) return publicProfiles;
+      const selfCard: PublicProfile = {
+        uid: profile.uid,
+        displayName: profile.displayName || 'Operative',
+        photoURL: profile.photoURL,
+        rank: profile.rank,
+        activeTitle: preferences.activeTitle || profile.rank,
+        titles: profile.titles || [profile.rank],
+        level: profile.level,
+        xp: profile.xp,
+        streak: profile.streak,
+        achievements: profile.achievements,
+        stats: profile.stats,
+        appsUsed: profile.appsUsed || ['GrindOS'],
+        isPassHolder: hasAnyPass(profile.passes),
+        hasVip: Boolean(profile.passes.vip),
+        vipAura: preferences.vipAura,
+        bio: preferences.bio,
+      };
+      const others = publicProfiles.filter((p) => p.uid !== profile.uid);
+      return [selfCard, ...others];
+    }, [profile, preferences, publicProfiles]);
+
     const radarData = useMemo(() => {
       if (!profile) return [];
       return CORE_ATTRIBUTES.map((attr) => ({
@@ -1107,7 +1758,7 @@ export default function App() {
                   className="mb-6 inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 text-[10px] font-mono uppercase tracking-[0.2em]"
                 >
                   <Zap className="w-3 h-3 fill-current" />
-                  StarVortexAI Ecosystem // Profile & Progression Node
+                  StarVortexAI Ecosystem // Profile & Social RPG Node
                 </motion.div>
 
                 <motion.h1
@@ -1128,8 +1779,8 @@ export default function App() {
                   transition={{ delay: 0.2 }}
                   className="max-w-2xl text-zinc-400 text-lg md:text-xl leading-relaxed mb-12"
                 >
-                  GrindOS is the progression engine of the StarVortexAI ecosystem.
-                  Track quests, daily habits, and focus cycles to advance your global Level, Vortex Rank, and Core Attributes.
+                  GrindOS is the social progression engine of the StarVortexAI ecosystem.
+                  Clear quests, earn Vortex Shards, climb the live Leaderboard, and sync XP across connected apps.
                 </motion.p>
 
                 <motion.div
@@ -1170,12 +1821,12 @@ export default function App() {
                   {
                     icon: <Target className="w-8 h-8 text-blue-500" />,
                     title: 'Quest Orchestration',
-                    desc: 'Break down complex goals into executable main and side quests with real-time XP rewards.',
+                    desc: 'Turn daily work and boss goals into RPG quests with real-time XP and Vortex Shard rewards.',
                   },
                   {
-                    icon: <TrendingUp className="w-8 h-8 text-purple-500" />,
-                    title: 'Stat Evolution',
-                    desc: 'Monitor your growth across 5 core dimensions: Knowledge, Skill, Relationships, Creation, and Discipline.',
+                    icon: <Users className="w-8 h-8 text-purple-500" />,
+                    title: 'Neural Feed & Squads',
+                    desc: 'Share milestones, react with Boost/Fire/GG, inspect operative builds, and join Squad or 1v1 Challenges.',
                   },
                   {
                     icon: <Shield className="w-8 h-8 text-emerald-500" />,
@@ -1183,19 +1834,19 @@ export default function App() {
                     desc: 'Climb from Novice (1.0x) to Sovereign (3.0x) while keeping unlocked titles synced across StarVortexAI.',
                   },
                   {
-                    icon: <Layers className="w-8 h-8 text-indigo-500" />,
-                    title: 'Passport Sync',
-                    desc: 'Single sign-on via StarVortex Passport keeps your identity, XP, and node activity unified.',
+                    icon: <Link2 className="w-8 h-8 text-indigo-500" />,
+                    title: 'Cross-App XP Bridge',
+                    desc: 'Sync XP events from FireInk, Chronos, and ExplainerX directly into your GrindOS Level and Attributes.',
                   },
                   {
-                    icon: <Zap className="w-8 h-8 text-yellow-500" />,
-                    title: 'Focus & Habits',
-                    desc: 'Lock in daily habit streaks and timed focus blocks that feed directly into your global XP.',
+                    icon: <Sparkles className="w-8 h-8 text-amber-400" />,
+                    title: 'F2P Shards & Armory',
+                    desc: 'Earn Vortex Shards through pure effort to unlock XP Boosts, Streak Shields, Mystery Titles, and Respecs.',
                   },
                   {
-                    icon: <History className="w-8 h-8 text-pink-500" />,
-                    title: 'Cross-Node Overview',
-                    desc: 'See activated StarVortexAI nodes and jump straight between Mainframe, FireInk, ExplainerX, and Chronos.',
+                    icon: <Trophy className="w-8 h-8 text-pink-500" />,
+                    title: 'Fair Competitive Tiers',
+                    desc: 'Filter the live Leaderboard between All Players and F2P Pure rankings across every Core Attribute.',
                   },
                 ].map((feature, i) => (
                   <div
@@ -1223,7 +1874,7 @@ export default function App() {
                 Ready to <span className="text-blue-500">Level Up?</span>
               </h2>
               <p className="text-zinc-400 mb-12 text-lg">
-                Connect your StarVortex Passport to manage your global profile, Vortex Rank, and daily grind.
+                Connect your StarVortex Passport to enter the Neural Feed, Leaderboard, Armory, and Quest Engine.
               </p>
               <button
                 type="button"
@@ -1290,29 +1941,32 @@ export default function App() {
     const mm = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
     const ss = String(secondsLeft % 60).padStart(2, '0');
 
+    const NAV_TABS: { id: WorkspaceTab; label: string }[] = [
+      { id: 'dashboard', label: 'Dashboard' },
+      { id: 'feed', label: 'Neural Feed' },
+      { id: 'leaderboard', label: 'Leaderboard' },
+      { id: 'armory', label: 'Armory' },
+      { id: 'profile', label: 'Profile & Ranks' },
+      { id: 'ecosystem', label: 'Ecosystem' },
+    ];
+
     return (
       <div className="min-h-screen bg-black text-zinc-100 font-sans selection:bg-blue-500/30 overflow-x-hidden">
         <header className="sticky top-0 z-50 bg-black/80 backdrop-blur-md border-b border-zinc-900 px-4 py-3 text-zinc-100">
-          <div className="max-w-5xl mx-auto flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3 shrink-0">
+          <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 shrink-0">
               <Zap className="w-6 h-6 text-blue-500" />
               <span className="font-bold tracking-tighter text-xl">GrindOS</span>
             </div>
 
-            <nav className="hidden md:flex items-center gap-1 bg-zinc-950 border border-zinc-800 p-1 rounded-lg">
-              {(
-                [
-                  { id: 'dashboard', label: 'Dashboard' },
-                  { id: 'profile', label: 'Profile & Ranks' },
-                  { id: 'ecosystem', label: 'Ecosystem' },
-                ] as const
-              ).map((tab) => (
+            <nav className="hidden lg:flex items-center gap-1 bg-zinc-950 border border-zinc-800 p-1 rounded-lg">
+              {NAV_TABS.map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
                   className={cn(
-                    'px-3 py-1.5 rounded-md text-xs font-mono uppercase tracking-wider transition-colors whitespace-nowrap',
+                    'px-2.5 py-1.5 rounded-md text-[11px] font-mono uppercase tracking-wider transition-colors whitespace-nowrap shrink-0',
                     activeTab === tab.id
                       ? 'bg-blue-600 text-white font-bold'
                       : 'text-zinc-500 hover:text-white'
@@ -1323,22 +1977,49 @@ export default function App() {
               ))}
             </nav>
 
-            <div className="flex items-center gap-4 shrink-0">
-              <div className="hidden sm:flex flex-col items-end">
-                <span className="text-[10px] font-mono text-blue-400 uppercase tracking-wider">
+            <div className="flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setActiveTab('armory')}
+                title="Open Armory"
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-amber-500/40 text-xs font-mono text-amber-300 transition-colors whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                <span className="tabular-nums font-bold">{profile.shards.toLocaleString()}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setBridgeOpen(true)}
+                title="Open Cross-App XP Bridge"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-blue-500/50 text-xs font-mono text-blue-400 transition-colors whitespace-nowrap"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">Bridge</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleInspectOperative(profile.uid)}
+                className="hidden sm:flex flex-col items-end text-right hover:opacity-80 transition-opacity"
+                title="View Operative Card"
+              >
+                <span className="text-[10px] font-mono text-blue-400 uppercase tracking-wider flex items-center gap-1">
+                  {profile.passes.vip && <Star className="w-3 h-3 text-amber-400 fill-amber-400" />}
                   {preferences.activeTitle || profile.rank}
                 </span>
                 <span className="text-sm font-bold tracking-tight">
                   {profile.displayName || profile.email}
                 </span>
-              </div>
+              </button>
+
               <button
                 type="button"
                 onClick={handleDownloadLogo}
                 title="Download Logo"
                 className="p-2 hover:bg-zinc-900 rounded-lg transition-colors text-zinc-500 hover:text-blue-500"
               >
-                <Download className="w-5 h-5" />
+                <Download className="w-4 h-4" />
               </button>
               <button
                 type="button"
@@ -1346,20 +2027,14 @@ export default function App() {
                 title="Sign Out"
                 className="p-2 hover:bg-zinc-900 rounded-lg transition-colors text-zinc-500 hover:text-white"
               >
-                <LogOut className="w-5 h-5" />
+                <LogOut className="w-4 h-4" />
               </button>
             </div>
           </div>
 
-          {/* Mobile Tabs */}
-          <div className="md:hidden max-w-5xl mx-auto mt-2.5 pt-2.5 border-t border-zinc-900 flex items-center gap-2 overflow-x-auto">
-            {(
-              [
-                { id: 'dashboard', label: 'Dashboard' },
-                { id: 'profile', label: 'Profile & Ranks' },
-                { id: 'ecosystem', label: 'Ecosystem' },
-              ] as const
-            ).map((tab) => (
+          {/* Mobile / Tablet Tabs */}
+          <div className="lg:hidden max-w-6xl mx-auto mt-2.5 pt-2.5 border-t border-zinc-900 flex items-center gap-2 overflow-x-auto">
+            {NAV_TABS.map((tab) => (
               <button
                 key={tab.id}
                 type="button"
@@ -1377,7 +2052,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="max-w-5xl mx-auto p-4 sm:p-8 space-y-8">
+        <main className="max-w-6xl mx-auto p-4 sm:p-8 space-y-8">
           {usingLocalSubcollections && activeTab === 'dashboard' && (
             <div className="bg-zinc-950 border border-amber-900/50 rounded-xl px-4 py-3 text-xs text-amber-300 font-mono">
               Quest/Habit lists are saved locally on this browser while XP, Level, Vortex Rank, Titles, and Attributes sync directly to Firestore.
@@ -1404,6 +2079,15 @@ export default function App() {
                         <span className="text-[10px] font-mono px-2 py-0.5 rounded border border-blue-500/30 bg-blue-950/30 text-blue-300 uppercase">
                           {currentSector.sector} · {currentSector.multiplier}x XP
                         </span>
+                        {(profile.passes.doubleXp || hasTempXpBoost) && (
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded border border-amber-500/40 bg-amber-950/30 text-amber-300 uppercase">
+                            {profile.passes.doubleXp && hasTempXpBoost
+                              ? '2.5x Boost+Pass'
+                              : profile.passes.doubleXp
+                                ? '2x Pass Active'
+                                : '2x Boost Active'}
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div className="text-right space-y-1">
@@ -1433,9 +2117,17 @@ export default function App() {
                           : 'Max Awakening Reached (3.0x XP)'}
                     </span>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-amber-300 tabular-nums">
+                        Shards: {profile.shards.toLocaleString()}
+                      </span>
+                      {preferences.questSkipTokens > 0 && (
+                        <span className="text-indigo-300 tabular-nums">
+                          · Skips: {preferences.questSkipTokens}
+                        </span>
+                      )}
                       <span className="text-amber-400 tabular-nums">
-                        Shields: {preferences.streakShields}/3
+                        · Shields: {preferences.streakShields}/3
                       </span>
                       {preferences.lastRestDate === today ? (
                         <span className="px-2 py-0.5 rounded bg-emerald-950/40 border border-emerald-900/50 text-emerald-400 text-[10px]">
@@ -1452,11 +2144,6 @@ export default function App() {
                           Use Rest Shield
                         </button>
                       )}
-                      <span className="tabular-nums text-zinc-400">
-                        {rankProgress.nextRank
-                          ? `${rankProgress.xpToNext.toLocaleString()} XP to Sector`
-                          : `${profile.xp.toLocaleString()} Total XP`}
-                      </span>
                     </div>
                   </div>
                 </Card>
@@ -1468,6 +2155,12 @@ export default function App() {
                       <p className="text-2xl font-bold text-white tabular-nums">+{xpToday}</p>
                     </div>
                     <div className="space-y-1">
+                      <p className="text-[10px] font-mono text-zinc-500 uppercase">Vortex Shards</p>
+                      <p className="text-2xl font-bold text-amber-300 tabular-nums">
+                        {profile.shards.toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="space-y-1">
                       <p className="text-[10px] font-mono text-zinc-500 uppercase">Quests</p>
                       <p className="text-2xl font-bold text-white tabular-nums">
                         {quests.filter((q) => q.completed).length}/{quests.length}
@@ -1477,12 +2170,6 @@ export default function App() {
                       <p className="text-[10px] font-mono text-zinc-500 uppercase">Habits</p>
                       <p className="text-2xl font-bold text-white tabular-nums">
                         {habits.filter((h) => h.lastCompletedDate === today).length}/{habits.length}
-                      </p>
-                    </div>
-                    <div className="space-y-1">
-                      <p className="text-[10px] font-mono text-zinc-500 uppercase">Awards</p>
-                      <p className="text-2xl font-bold text-white tabular-nums">
-                        {profile.achievements}
                       </p>
                     </div>
                   </div>
@@ -1584,6 +2271,8 @@ export default function App() {
                                         baseXp: quest.xpReward,
                                         level: profile.level,
                                         streak: profile.streak,
+                                        hasDoubleXpPass: profile.passes.doubleXp,
+                                        hasTempXpBoost,
                                       }).earnedXP
                                     }
                                   />
@@ -1600,7 +2289,8 @@ export default function App() {
                                     {QUEST_TIERS[quest.tier || 'daily'].shortLabel}
                                   </span>
                                   <span className="text-[10px] font-mono text-zinc-500 uppercase">
-                                    {quest.xpReward} base · {quest.attribute}
+                                    +{QUEST_TIERS[quest.tier || 'daily'].shardReward} Shards ·{' '}
+                                    {quest.attribute}
                                   </span>
                                 </div>
                               </div>
@@ -1616,6 +2306,16 @@ export default function App() {
                                 >
                                   <Trash2 className="w-4 h-4" />
                                 </button>
+                                {preferences.questSkipTokens > 0 && quest.tier !== 'boss' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSkipQuest(quest)}
+                                    className="p-2 bg-indigo-500/10 text-indigo-400 border border-indigo-500/30 rounded-lg hover:bg-indigo-600 hover:text-white transition-all"
+                                    title="Use 1 Quest Skip Token"
+                                  >
+                                    <FastForward className="w-4 h-4" />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => toggleQuest(quest, true)}
@@ -1657,14 +2357,26 @@ export default function App() {
                           </motion.div>
                         ))}
 
-                      <button
-                        type="button"
-                        onClick={() => setIsAddingQuest(true)}
-                        className="w-full py-4 border-2 border-dashed border-zinc-800 rounded-xl text-zinc-500 hover:text-zinc-300 hover:border-zinc-600 transition-all flex items-center justify-center gap-2 group"
-                      >
-                        <Plus className="w-5 h-5 group-hover:rotate-90 transition-transform" />
-                        <span className="text-sm font-medium">Add Quest</span>
-                      </button>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setIsAddingQuest(true)}
+                          className="w-full py-4 border-2 border-dashed border-zinc-800 rounded-xl text-zinc-500 hover:text-zinc-300 hover:border-zinc-600 transition-all flex items-center justify-center gap-2 group"
+                        >
+                          <Plus className="w-5 h-5 group-hover:rotate-90 transition-transform" />
+                          <span className="text-sm font-medium">Add Quest</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsBreakingDown(true)}
+                          className="w-full py-4 border-2 border-dashed border-zinc-800 rounded-xl text-indigo-400 hover:text-indigo-300 hover:border-indigo-500/50 transition-all flex items-center justify-center gap-2"
+                        >
+                          <Sparkles className="w-4 h-4" />
+                          <span className="text-sm font-medium">
+                            Goal Breakdown {profile.passes.vip ? '· VIP' : ''}
+                          </span>
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -1702,6 +2414,8 @@ export default function App() {
                                       baseXp: habit.xpReward,
                                       level: profile.level,
                                       streak: profile.streak,
+                                      hasDoubleXpPass: profile.passes.doubleXp,
+                                      hasTempXpBoost,
                                     }).earnedXP
                                   }
                                 />
@@ -1767,6 +2481,8 @@ export default function App() {
                                 baseXp: (FOCUS_PRESETS[presetMinutes] || { baseXp: 100 }).baseXp,
                                 level: profile.level,
                                 streak: profile.streak,
+                                hasDoubleXpPass: profile.passes.doubleXp,
+                                hasTempXpBoost,
                               }).earnedXP
                             }{' '}
                             XP ({(FOCUS_PRESETS[presetMinutes] || { label: 'Focus' }).label}) ·{' '}
@@ -1841,6 +2557,11 @@ export default function App() {
                 {/* Right Column: Attributes, Activity Log, Penalties */}
                 <div className="space-y-8">
                   <Card title="Attributes">
+                    {profile.passes.statSurge && (
+                      <div className="mb-3 px-3 py-1.5 rounded-lg bg-purple-950/30 border border-purple-500/40 text-[10px] font-mono text-purple-300 uppercase tracking-wider">
+                        1.5x Mastery Stat Surge Active
+                      </div>
+                    )}
                     {preferences.unspentAttributePoints > 0 && (
                       <div className="mb-4 px-3 py-2 rounded-lg bg-blue-950/30 border border-blue-500/40 flex items-center justify-between">
                         <span className="text-[11px] font-mono text-blue-300 uppercase tracking-wider">
@@ -1950,6 +2671,45 @@ export default function App() {
             </>
           )}
 
+          {activeTab === 'feed' && (
+            <NeuralFeedTab
+              profile={profile}
+              preferences={preferences}
+              posts={feedPosts}
+              challenges={challenges}
+              publicProfiles={mergedPublicProfiles}
+              userReactions={userReactions}
+              usingLocalFallback={usingLocalFeed}
+              onPublishPulse={handlePublishPulse}
+              onReact={handleReact}
+              onAddComment={handleAddComment}
+              onJoinChallenge={handleJoinChallenge}
+              onInspectOperative={handleInspectOperative}
+            />
+          )}
+
+          {activeTab === 'leaderboard' && (
+            <LeaderboardTab
+              profile={profile}
+              publicProfiles={mergedPublicProfiles}
+              challenges={challenges}
+              onInspectOperative={handleInspectOperative}
+              onJoinChallenge={handleJoinChallenge}
+              onCreateChallenge={handleCreateChallenge}
+            />
+          )}
+
+          {activeTab === 'armory' && (
+            <ArmoryTab
+              profile={profile}
+              preferences={preferences}
+              onBuyShardItem={handleBuyShardItem}
+              onTogglePass={handleTogglePass}
+              onBuyBundle={handleBuyBundle}
+              onUpdateVipAura={handleUpdateVipAura}
+            />
+          )}
+
           {activeTab === 'profile' && (
             <ProfileRanksTab
               profile={profile}
@@ -1965,6 +2725,7 @@ export default function App() {
               crossNode={crossNode}
               refreshing={refreshingCrossNode}
               onRefreshCrossNode={handleRefreshCrossNode}
+              onOpenBridge={() => setBridgeOpen(true)}
             />
           )}
         </main>
@@ -2005,7 +2766,7 @@ export default function App() {
           )}
         </AnimatePresence>
 
-        {/* XP Floating Feedback */}
+        {/* XP & Shard Floating Feedback */}
         <AnimatePresence>
           {xpFeedback && (
             <motion.div
@@ -2013,12 +2774,61 @@ export default function App() {
               initial={{ opacity: 0, y: 20, x: '-50%' }}
               animate={{ opacity: 1, y: -40, x: '-50%' }}
               exit={{ opacity: 0 }}
-              className={cn(
-                'fixed bottom-10 left-1/2 z-[90] font-black text-2xl tracking-tighter tabular-nums',
-                xpFeedback.amount >= 0 ? 'text-emerald-400' : 'text-rose-400'
-              )}
+              className="fixed bottom-10 left-1/2 z-[90] flex flex-col items-center pointer-events-none"
             >
-              {xpFeedback.amount >= 0 ? `+${xpFeedback.amount}` : xpFeedback.amount} XP
+              <span
+                className={cn(
+                  'font-black text-2xl tracking-tighter tabular-nums',
+                  xpFeedback.amount >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                )}
+              >
+                {xpFeedback.amount >= 0 ? `+${xpFeedback.amount}` : xpFeedback.amount} XP
+              </span>
+              {xpFeedback.shards && xpFeedback.shards > 0 && (
+                <span className="font-mono text-xs font-bold text-amber-300 tabular-nums">
+                  +{xpFeedback.shards} SHARDS
+                </span>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Neural Bridge & Milestone Broadcast Toast */}
+        <AnimatePresence>
+          {bridgeToast && (
+            <motion.div
+              initial={{ opacity: 0, y: 24 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 24 }}
+              className="fixed bottom-5 right-5 z-[95] max-w-sm w-full bg-zinc-950 border border-blue-500/40 rounded-2xl p-4 shadow-2xl space-y-3"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Zap className="w-4 h-4 text-blue-400 shrink-0" />
+                  <p className="text-xs font-medium text-white leading-snug">
+                    {bridgeToast.message}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBridgeToast(null)}
+                  className="text-zinc-500 hover:text-white text-xs font-mono shrink-0"
+                >
+                  Close
+                </button>
+              </div>
+              {bridgeToast.postDraft && (
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={handleBroadcastDraft}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-colors"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    Broadcast to Feed
+                  </button>
+                </div>
+              )}
             </motion.div>
           )}
         </AnimatePresence>
@@ -2150,9 +2960,11 @@ export default function App() {
                           ),
                           level: profile.level,
                           streak: profile.streak,
+                          hasDoubleXpPass: profile.passes.doubleXp,
+                          hasTempXpBoost,
                         }).earnedXP
                       }{' '}
-                      XP
+                      XP · +{QUEST_TIERS[newQuest.tier].shardReward} Shards
                     </span>
                   </div>
                   <div className="space-y-2">
@@ -2199,6 +3011,79 @@ export default function App() {
                       className="flex-1 py-3 bg-blue-600 text-white font-bold rounded-lg hover:bg-blue-500 transition-all shadow-[0_0_20px_rgba(59,130,246,0.3)]"
                     >
                       Initialize
+                    </button>
+                  </div>
+                </form>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Goal Breakdown Modal */}
+        <AnimatePresence>
+          {isBreakingDown && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+            >
+              <motion.div
+                initial={{ scale: 0.9, y: 20 }}
+                animate={{ scale: 1, y: 0 }}
+                className="bg-zinc-950 border border-zinc-800 p-8 rounded-2xl w-full max-w-md shadow-2xl"
+              >
+                <h3 className="text-xl font-bold mb-2 flex items-center gap-2">
+                  <Sparkles className="w-5 h-5 text-indigo-400" />
+                  Goal Breakdown
+                </h3>
+                <p className="text-xs text-zinc-500 mb-6">
+                  Splits a large objective into 3 structured RPG steps (1 Daily Task, 1 Deep Focus Sprint, and 1 Boss Quest).
+                </p>
+                <form onSubmit={handleBreakdownGoal} className="space-y-5">
+                  <div className="space-y-2">
+                    <label className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest">
+                      Target Objective
+                    </label>
+                    <input
+                      autoFocus
+                      required
+                      type="text"
+                      value={breakdownGoal}
+                      onChange={(e) => setBreakdownGoal(e.target.value)}
+                      placeholder="e.g. Launch FireInk Portfolio or Master Algorithms"
+                      className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-indigo-500 transition-colors"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <label className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest">
+                      Attribute Domain
+                    </label>
+                    <select
+                      value={breakdownCategory}
+                      onChange={(e) => setBreakdownCategory(e.target.value)}
+                      className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-indigo-500 transition-colors appearance-none"
+                    >
+                      <option value="project">Project (Creation)</option>
+                      <option value="study">Study (Knowledge)</option>
+                      <option value="physical">Physical (Skill)</option>
+                      <option value="productivity">Productivity (Discipline)</option>
+                      <option value="social">Social (Relationships)</option>
+                    </select>
+                  </div>
+                  <div className="flex gap-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsBreakingDown(false)}
+                      className="flex-1 py-3 bg-zinc-900 text-zinc-400 font-bold rounded-lg hover:bg-zinc-800 transition-all"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="flex-1 py-3 bg-indigo-600 text-white font-bold rounded-lg hover:bg-indigo-500 transition-all"
+                    >
+                      Generate 3 Quests
                     </button>
                   </div>
                 </form>
@@ -2300,10 +3185,29 @@ export default function App() {
           )}
         </AnimatePresence>
 
+        {/* Operative Profile Modal */}
+        <OperativeProfileModal
+          operative={inspectedOperative}
+          currentUid={profile.uid}
+          isFollowing={Boolean(
+            inspectedOperative && preferences.following.includes(inspectedOperative.uid)
+          )}
+          onToggleFollow={handleToggleFollow}
+          onClose={() => setInspectedOperative(null)}
+        />
+
+        {/* Ecosystem Bridge Drawer */}
+        <BridgeDrawer
+          open={bridgeOpen}
+          profile={profile}
+          onClose={() => setBridgeOpen(false)}
+          onSimulateBridgeEvent={handleSimulateBridgeEvent}
+        />
+
         {/* Footer */}
-        <footer className="max-w-5xl mx-auto p-8 border-t border-zinc-900 flex flex-wrap items-center justify-between gap-4">
+        <footer className="max-w-6xl mx-auto p-8 border-t border-zinc-900 flex flex-wrap items-center justify-between gap-4">
           <p className="text-zinc-600 text-[10px] font-mono uppercase tracking-widest">
-            GrindOS // StarVortexAI Profile & Progression Manager
+            GrindOS // StarVortexAI Social RPG & Progression Manager
           </p>
           <div className="flex items-center gap-6 text-[10px] font-mono uppercase tracking-widest text-zinc-600">
             <a

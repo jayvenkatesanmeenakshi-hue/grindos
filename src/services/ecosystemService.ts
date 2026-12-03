@@ -1,5 +1,6 @@
 import { User as FirebaseUser } from 'firebase/auth';
 import {
+  arrayRemove,
   arrayUnion,
   doc,
   getDoc,
@@ -12,12 +13,17 @@ import {
   CoreStats,
   CrossNodeActivity,
   EcosystemUserDoc,
+  ExternalXpEvent,
   GrindOSPreferences,
+  PassFlags,
+  PublicProfile,
 } from '../types/ecosystem';
 import {
   computeLevel,
   computeVortexRank,
   evaluateAchievementsAndTitles,
+  hasAnyPass,
+  normalizePasses,
   normalizeStats,
 } from './progressionEngine';
 
@@ -33,6 +39,11 @@ export const DEFAULT_PREFS: GrindOSPreferences = {
   lastRestDate: null,
   bossQuestsCompleted: 0,
   focusCyclesCompleted: 0,
+  xpBoostExpiresAt: null,
+  questSkipTokens: 0,
+  following: [],
+  processedBridgeIds: [],
+  vipAura: 'indigo',
 };
 
 function resolveContractEmail(
@@ -48,21 +59,27 @@ export function buildUserContractPayload(
   next: {
     xp: number;
     streak: number;
+    shards: number;
+    passes: PassFlags;
     stats: CoreStats;
     questsCompleted?: number;
     bossQuestsCompleted?: number;
     focusCyclesCompleted?: number;
+    extraTitles?: string[];
+    extraApps?: string[];
   },
   existingData?: Partial<EcosystemUserDoc> | null
 ) {
   const safeXp = Math.max(0, Math.floor(next.xp));
+  const safeShards = Math.max(0, Math.floor(next.shards));
   const level = computeLevel(safeXp);
   const rank = computeVortexRank(safeXp, level, existingData?.rank);
 
   const existingApps = Array.isArray(existingData?.appsUsed) ? existingData.appsUsed : [];
-  const mergedApps = existingApps.includes('GrindOS')
-    ? existingApps
-    : [...existingApps, 'GrindOS'];
+  const appsToUnion = Array.from(
+    new Set(['GrindOS', ...(next.extraApps || []).filter((a) => typeof a === 'string' && a.trim().length > 0)])
+  );
+  const mergedApps = Array.from(new Set([...existingApps, ...appsToUnion]));
 
   const { unlockedAchievements, earnedTitles } = evaluateAchievementsAndTitles({
     xp: safeXp,
@@ -76,6 +93,10 @@ export function buildUserContractPayload(
     rank,
   });
 
+  const allNewTitles = Array.from(
+    new Set([...earnedTitles, ...(next.extraTitles || []).filter(Boolean)])
+  );
+
   const existingAchievements =
     typeof existingData?.achievements === 'number' ? existingData.achievements : 0;
 
@@ -86,20 +107,67 @@ export function buildUserContractPayload(
     photoURL: user.photoURL ?? existingData?.photoURL ?? null,
     lastLogin: serverTimestamp(),
     lastSyncApp: 'GrindOS',
-    appsUsed: arrayUnion('GrindOS'),
+    appsUsed: arrayUnion(...appsToUnion),
     level,
     xp: safeXp,
     streak: Math.max(0, Math.floor(next.streak)),
     rank,
     achievements: Math.max(existingAchievements, unlockedAchievements.length),
+    shards: safeShards,
+    passes: normalizePasses(next.passes),
     stats: normalizeStats(next.stats),
   };
 
-  if (earnedTitles.length > 0) {
-    payload.titles = arrayUnion(...earnedTitles);
+  if (allNewTitles.length > 0) {
+    payload.titles = arrayUnion(...allNewTitles);
   }
 
   return payload;
+}
+
+export async function syncPublicProfile(
+  profile: EcosystemUserDoc,
+  prefs: GrindOSPreferences
+): Promise<boolean> {
+  const publicDoc: PublicProfile = {
+    uid: profile.uid,
+    displayName: (profile.displayName || 'Operative').slice(0, 60),
+    photoURL: profile.photoURL || null,
+    rank: profile.rank || 'Novice',
+    activeTitle: prefs.activeTitle || profile.rank || 'Novice',
+    titles: Array.isArray(profile.titles) ? profile.titles.slice(0, 40) : [profile.rank],
+    level: profile.level,
+    xp: profile.xp,
+    streak: profile.streak,
+    achievements: profile.achievements,
+    stats: normalizeStats(profile.stats),
+    appsUsed: Array.isArray(profile.appsUsed) ? profile.appsUsed : ['GrindOS'],
+    isPassHolder: hasAnyPass(profile.passes),
+    hasVip: Boolean(profile.passes?.vip),
+    vipAura: prefs.vipAura || 'indigo',
+    bio: (prefs.bio || '').slice(0, 280),
+    updatedAt: Date.now(),
+  };
+
+  try {
+    localStorage.setItem(`grindos_public_self_${profile.uid}`, JSON.stringify(publicDoc));
+  } catch {
+    // ignore storage errors
+  }
+
+  try {
+    await setDoc(
+      doc(db, 'public_profiles', profile.uid),
+      {
+        ...publicDoc,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function syncEcosystemUser(
@@ -130,6 +198,8 @@ export async function syncEcosystemUser(
 
   const xp = typeof existingData?.xp === 'number' ? existingData.xp : 0;
   const streak = typeof existingData?.streak === 'number' ? existingData.streak : 0;
+  const shards = typeof existingData?.shards === 'number' ? existingData.shards : 0;
+  const passes = normalizePasses(existingData?.passes);
   const stats = normalizeStats(existingData?.stats);
 
   const payload = buildUserContractPayload(
@@ -137,6 +207,8 @@ export async function syncEcosystemUser(
     {
       xp,
       streak,
+      shards,
+      passes,
       stats,
       questsCompleted: counts?.questsCompleted ?? 0,
       bossQuestsCompleted: counts?.bossQuestsCompleted ?? 0,
@@ -180,6 +252,11 @@ export async function syncEcosystemUser(
     rank,
     titles: Array.from(new Set([...existingTitles, ...earnedTitles])),
     achievements: payload.achievements as number,
+    shards,
+    passes,
+    externalXpQueue: Array.isArray(existingData?.externalXpQueue)
+      ? existingData.externalXpQueue
+      : [],
     stats,
   };
 }
@@ -189,17 +266,43 @@ export async function writeProgressionSync(
   next: {
     xp: number;
     streak: number;
+    shards: number;
+    passes: PassFlags;
     stats: CoreStats;
     questsCompleted?: number;
     bossQuestsCompleted?: number;
     focusCyclesCompleted?: number;
+    extraTitles?: string[];
+    extraApps?: string[];
+    removeBridgeEvents?: ExternalXpEvent[];
   },
   existingData?: Partial<EcosystemUserDoc> | null
 ) {
   const docRef = doc(db, 'users', user.uid);
   const payload = buildUserContractPayload(user, next, existingData);
+
+  if (next.removeBridgeEvents && next.removeBridgeEvents.length > 0) {
+    payload.externalXpQueue = arrayRemove(...next.removeBridgeEvents);
+  }
+
   await setDoc(docRef, payload, { merge: true });
   return payload;
+}
+
+export async function enqueueBridgeEvent(
+  user: FirebaseUser,
+  event: ExternalXpEvent
+): Promise<void> {
+  const docRef = doc(db, 'users', user.uid);
+  await setDoc(
+    docRef,
+    {
+      uid: user.uid,
+      email: resolveContractEmail(user),
+      externalXpQueue: arrayUnion(event),
+    },
+    { merge: true }
+  );
 }
 
 export async function fetchCrossNodeActivity(uid: string): Promise<CrossNodeActivity> {
@@ -282,6 +385,24 @@ function sanitizePrefs(prefs: Partial<GrindOSPreferences>): GrindOSPreferences {
     lastRestDate: prefs.lastRestDate || null,
     bossQuestsCompleted: Math.max(0, Math.floor(Number(prefs.bossQuestsCompleted) || 0)),
     focusCyclesCompleted: Math.max(0, Math.floor(Number(prefs.focusCyclesCompleted) || 0)),
+    xpBoostExpiresAt:
+      typeof prefs.xpBoostExpiresAt === 'number' && prefs.xpBoostExpiresAt > Date.now()
+        ? prefs.xpBoostExpiresAt
+        : null,
+    questSkipTokens: Math.max(0, Math.floor(Number(prefs.questSkipTokens) || 0)),
+    following: Array.isArray(prefs.following)
+      ? prefs.following.filter((id): id is string => typeof id === 'string').slice(0, 200)
+      : [],
+    processedBridgeIds: Array.isArray(prefs.processedBridgeIds)
+      ? prefs.processedBridgeIds.filter((id): id is string => typeof id === 'string').slice(-100)
+      : [],
+    vipAura:
+      prefs.vipAura === 'emerald' ||
+      prefs.vipAura === 'amber' ||
+      prefs.vipAura === 'rose' ||
+      prefs.vipAura === 'indigo'
+        ? prefs.vipAura
+        : 'indigo',
   };
 }
 

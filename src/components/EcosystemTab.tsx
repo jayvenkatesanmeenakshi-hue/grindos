@@ -7,6 +7,7 @@ interface EcosystemTabProps {
   crossNode: CrossNodeActivity;
   refreshing: boolean;
   onRefreshCrossNode: () => Promise<void>;
+  onOpenBridge?: () => void;
 }
 
 const KNOWN_NODES = [
@@ -65,6 +66,7 @@ export function EcosystemTab({
   crossNode,
   refreshing,
   onRefreshCrossNode,
+  onOpenBridge,
 }: EcosystemTabProps) {
   const appsUsed = Array.from(new Set([...(profile.appsUsed || []), 'GrindOS']));
   const knownAliasSet = new Set(KNOWN_NODES.flatMap((n) => n.aliases.map((a) => a.toLowerCase())));
@@ -85,7 +87,16 @@ export function EcosystemTab({
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {onOpenBridge && (
+            <button
+              type="button"
+              onClick={onOpenBridge}
+              className="px-4 py-2 bg-zinc-900 hover:bg-zinc-800 border border-blue-500/40 text-blue-300 text-xs font-bold rounded-lg transition-colors"
+            >
+              Open Ecosystem Bridge
+            </button>
+          )}
           <button
             type="button"
             disabled={refreshing}
