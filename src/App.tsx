@@ -9,17 +9,44 @@ import {
 import { doc, onSnapshot } from 'firebase/firestore';
 import { Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  AlertCircle,
   ArrowRight,
-  Award,
+  BookOpen,
   CheckCircle2,
-  ExternalLink,
+  Code,
+  Download,
+  Dumbbell,
+  Flame,
+  History,
+  Home,
   Layers,
+  ListChecks,
   LogOut,
+  Pause,
+  Play,
+  Plus,
+  RotateCcw,
   Shield,
   ShieldAlert,
+  Star,
+  Target,
+  Timer,
+  Trash2,
   TrendingUp,
+  Trophy,
+  Users,
   Zap,
 } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  PolarAngleAxis,
+  PolarGrid,
+  Radar,
+  RadarChart,
+  ResponsiveContainer,
+} from 'recharts';
+import { clsx, type ClassValue } from 'clsx';
+import { twMerge } from 'tailwind-merge';
 import { auth, db } from './firebase';
 import {
   fetchCrossNodeActivity,
@@ -42,10 +69,14 @@ import {
 } from './services/grindosDataService';
 import {
   CORE_ATTRIBUTES,
+  XP_PER_LEVEL,
   computeLevel,
+  computeLevelProgress,
+  computeNextRankProgress,
   computeVortexRank,
   getTodayIsoDate,
   getYesterdayIsoDate,
+  mapCategoryToAttribute,
   normalizeStats,
 } from './services/progressionEngine';
 import {
@@ -57,12 +88,14 @@ import {
   Habit,
   Quest,
 } from './types/ecosystem';
-import { OverviewTab } from './components/OverviewTab';
-import { QuestsHabitsTab } from './components/QuestsHabitsTab';
 import { ProfileRanksTab } from './components/ProfileRanksTab';
 import { EcosystemTab } from './components/EcosystemTab';
 
-type WorkspaceTab = 'overview' | 'quests' | 'profile' | 'ecosystem';
+function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs));
+}
+
+type WorkspaceTab = 'dashboard' | 'profile' | 'ecosystem';
 
 enum OperationType {
   CREATE = 'create',
@@ -91,7 +124,7 @@ function formatFirestoreError(
   };
   console.error('Firestore Error:', JSON.stringify(info));
   if (message.includes('permission-denied')) {
-    return 'Firestore permission denied while syncing your StarVortexAI profile. Please verify your Passport session and try signing in again.';
+    return 'Permission Denied: Please verify your Passport session and Firestore security rules.';
   }
   return message;
 }
@@ -109,6 +142,63 @@ const DEFAULT_CROSS_NODE: CrossNodeActivity = {
   chronos: { available: false },
 };
 
+const ProgressBar = ({ progress, className }: { progress: number; className?: string }) => (
+  <div className={cn('h-4 w-full bg-zinc-900 border border-zinc-800 rounded-full overflow-hidden', className)}>
+    <motion.div
+      initial={{ width: 0 }}
+      animate={{ width: `${Math.min(100, Math.max(0, progress))}%` }}
+      className="h-full bg-gradient-to-r from-blue-500 to-purple-600 shadow-[0_0_15px_rgba(59,130,246,0.5)]"
+    />
+  </div>
+);
+
+const Card = ({
+  children,
+  className,
+  title,
+}: {
+  children: React.ReactNode;
+  className?: string;
+  title?: string;
+}) => (
+  <div className={cn('bg-zinc-950 border border-zinc-800 rounded-xl p-6 relative overflow-hidden group', className)}>
+    <div className="absolute top-0 left-0 w-full h-[1px] bg-gradient-to-r from-transparent via-zinc-700 to-transparent opacity-50" />
+    {title && (
+      <div className="flex items-center justify-between mb-6">
+        <h3 className="text-xs font-mono uppercase tracking-widest text-zinc-500">{title}</h3>
+        <div className="h-[1px] flex-1 ml-4 bg-zinc-800" />
+      </div>
+    )}
+    {children}
+  </div>
+);
+
+const XPBadge = ({ amount }: { amount: number }) => (
+  <span
+    className={cn(
+      'text-[10px] font-mono px-2 py-0.5 rounded border tabular-nums',
+      amount >= 0
+        ? 'text-emerald-400 border-emerald-900/50 bg-emerald-950/30'
+        : 'text-rose-400 border-rose-900/50 bg-rose-950/30'
+    )}
+  >
+    {amount >= 0 ? `+${amount}` : amount} XP
+  </span>
+);
+
+function formatActivityTime(ts: unknown): string {
+  if (!ts) return 'Just now';
+  if (typeof ts === 'number') {
+    return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  if (typeof (ts as { toDate?: () => Date }).toDate === 'function') {
+    return (ts as { toDate: () => Date })
+      .toDate()
+      .toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  return 'Recent';
+}
+
 export default function App() {
   const navigate = useNavigate();
 
@@ -121,12 +211,34 @@ export default function App() {
   const [crossNode, setCrossNode] = useState<CrossNodeActivity>(DEFAULT_CROSS_NODE);
   const [usingLocalSubcollections, setUsingLocalSubcollections] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('dashboard');
   const [loading, setLoading] = useState(true);
   const [refreshingCrossNode, setRefreshingCrossNode] = useState(false);
   const [systemError, setSystemError] = useState<string | null>(null);
-  const [xpBanner, setXpBanner] = useState<{ amount: number; label: string } | null>(null);
-  const [levelUpToast, setLevelUpToast] = useState<{ level: number; rank: string } | null>(null);
+  const [showLevelUp, setShowLevelUp] = useState(false);
+  const [xpFeedback, setXpFeedback] = useState<{ amount: number; id: number } | null>(null);
+
+  // Quest & Habit creation modals
+  const [isAddingQuest, setIsAddingQuest] = useState(false);
+  const [newQuest, setNewQuest] = useState({
+    title: '',
+    xp: 20,
+    category: 'custom',
+    type: 'main' as 'main' | 'side',
+  });
+  const [isAddingHabit, setIsAddingHabit] = useState(false);
+  const [newHabit, setNewHabit] = useState({
+    title: '',
+    xp: 20,
+    attribute: 'discipline' as CoreAttributeKey,
+    frequency: 'daily' as 'daily' | 'weekly',
+  });
+
+  // Focus Timer
+  const [presetMinutes, setPresetMinutes] = useState(25);
+  const [secondsLeft, setSecondsLeft] = useState(25 * 60);
+  const [timerRunning, setTimerRunning] = useState(false);
+  const [focusAttribute, setFocusAttribute] = useState<CoreAttributeKey>('discipline');
 
   const prevLevelRef = useRef<number | null>(null);
   const syncedUidRef = useRef<string | null>(null);
@@ -141,6 +253,7 @@ export default function App() {
       localStorage.removeItem('passport_session');
       syncedUidRef.current = null;
       prevLevelRef.current = null;
+      setTimerRunning(false);
       setSystemError(null);
       setProfile(null);
       setQuests([]);
@@ -148,14 +261,14 @@ export default function App() {
       setActivities([]);
       setCrossNode(DEFAULT_CROSS_NODE);
       setPreferences(DEFAULT_PREFERENCES);
-      setActiveTab('overview');
+      setActiveTab('dashboard');
       await signOut(auth);
     } catch (err) {
       console.error('Sign out failed:', err);
     }
   }, []);
 
-  // Firebase Auth listener
+  // Auth Listener
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, async (u) => {
       setUser(u);
@@ -191,7 +304,7 @@ export default function App() {
     return () => unsubAuth();
   }, []);
 
-  // Live Firestore subscriptions for /users/{uid}, subcollections, preferences, and cross-node telemetry
+  // Data Listeners
   useEffect(() => {
     if (!user) return;
 
@@ -229,8 +342,8 @@ export default function App() {
           };
 
           if (prevLevelRef.current !== null && nextProfile.level > prevLevelRef.current) {
-            setLevelUpToast({ level: nextProfile.level, rank: nextProfile.rank });
-            window.setTimeout(() => setLevelUpToast(null), 4000);
+            setShowLevelUp(true);
+            window.setTimeout(() => setShowLevelUp(false), 3000);
           }
           prevLevelRef.current = nextProfile.level;
           setProfile(nextProfile);
@@ -283,11 +396,6 @@ export default function App() {
     };
   }, [user]);
 
-  const showXpFeedback = useCallback((amount: number, label: string) => {
-    setXpBanner({ amount, label });
-    window.setTimeout(() => setXpBanner(null), 2600);
-  }, []);
-
   const applyProgressionDelta = useCallback(
     async (opts: {
       xpDelta: number;
@@ -310,7 +418,6 @@ export default function App() {
       const today = getTodayIsoDate();
       const yesterday = getYesterdayIsoDate();
       let nextStreak = profile.streak;
-      let updatedPrefs = preferences;
 
       if (opts.advanceStreak && preferences.lastStreakDate !== today) {
         if (preferences.lastStreakDate === yesterday || profile.streak === 0) {
@@ -318,7 +425,7 @@ export default function App() {
         } else {
           nextStreak = 1;
         }
-        updatedPrefs = { ...preferences, lastStreakDate: today };
+        const updatedPrefs = { ...preferences, lastStreakDate: today };
         setPreferences(updatedPrefs);
         savePreferences(user.uid, updatedPrefs).catch(() => {});
       }
@@ -345,145 +452,159 @@ export default function App() {
           source: opts.source,
         });
 
-        showXpFeedback(opts.xpDelta, opts.actionLabel);
+        setXpFeedback({ amount: opts.xpDelta, id: Date.now() });
+        window.setTimeout(() => setXpFeedback(null), 2000);
       } catch (err) {
         setSystemError(formatFirestoreError(err, OperationType.WRITE, `users/${user.uid}`));
       }
     },
-    [user, profile, preferences, quests, showXpFeedback]
+    [user, profile, preferences, quests]
   );
 
-  const handleCompleteQuest = useCallback(
-    async (quest: Quest, bonus = false) => {
-      if (!user || !profile || quest.completed) return;
-      const totalXp = bonus ? quest.xpReward + 15 : quest.xpReward;
-      await setQuestCompletedState(user.uid, quest.id, true);
-      const completedCount = quests.filter((q) => q.completed).length + 1;
-      await applyProgressionDelta({
-        xpDelta: totalXp,
-        attribute: quest.attribute,
-        attributeDelta: bonus ? 2 : 1,
-        actionLabel: bonus ? `${quest.title} (+Discipline Bonus)` : quest.title,
-        source: 'quest',
-        advanceStreak: true,
-        questsCompletedOverride: completedCount,
+  // Focus Cycle countdown effect
+  useEffect(() => {
+    if (!timerRunning) return;
+    const interval = window.setInterval(() => {
+      setSecondsLeft((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(interval);
+          setTimerRunning(false);
+          const xpAward = Math.max(15, presetMinutes);
+          applyProgressionDelta({
+            xpDelta: xpAward,
+            attribute: focusAttribute,
+            attributeDelta: 1,
+            actionLabel: `GRINDOS: Completed ${presetMinutes}m Focus Cycle`,
+            source: 'focus',
+            advanceStreak: true,
+          });
+          return presetMinutes * 60;
+        }
+        return prev - 1;
       });
-    },
-    [user, profile, quests, applyProgressionDelta]
-  );
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [timerRunning, presetMinutes, focusAttribute, applyProgressionDelta]);
 
-  const handleResetQuest = useCallback(
-    async (quest: Quest) => {
-      if (!user) return;
-      await setQuestCompletedState(user.uid, quest.id, false);
-    },
-    [user]
-  );
+  const handleAddQuest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !newQuest.title.trim()) return;
+    const attribute = mapCategoryToAttribute(newQuest.category);
+    await createQuestItem(user.uid, {
+      title: newQuest.title.trim(),
+      type: newQuest.type,
+      category: newQuest.category,
+      attribute,
+      xpReward: Math.max(5, Math.min(500, Number(newQuest.xp) || 20)),
+    });
+    setIsAddingQuest(false);
+    setNewQuest({ title: '', xp: 20, category: 'custom', type: 'main' });
+  };
 
-  const handleCreateQuest = useCallback(
-    async (input: {
-      title: string;
-      type: 'main' | 'side';
-      category: string;
-      attribute: CoreAttributeKey;
-      xpReward: number;
-    }) => {
-      if (!user) return;
-      await createQuestItem(user.uid, input);
-    },
-    [user]
-  );
+  const handleAddHabit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !newHabit.title.trim()) return;
+    await createHabitItem(user.uid, {
+      title: newHabit.title.trim(),
+      attribute: newHabit.attribute,
+      xpReward: Math.max(5, Math.min(200, Number(newHabit.xp) || 20)),
+      frequency: newHabit.frequency,
+    });
+    setIsAddingHabit(false);
+    setNewHabit({ title: '', xp: 20, attribute: 'discipline', frequency: 'daily' });
+  };
 
-  const handleDeleteQuest = useCallback(
-    async (questId: string) => {
-      if (!user) return;
-      await removeQuestItem(user.uid, questId);
-    },
-    [user]
-  );
+  const toggleQuest = async (quest: Quest, bonus = false) => {
+    if (!user || !profile || quest.completed) return;
+    const finalAmount = bonus ? quest.xpReward + 20 : quest.xpReward;
+    const action = bonus
+      ? `GRINDOS: ${quest.title} (Discipline Bonus)`
+      : `GRINDOS: ${quest.title}`;
 
-  const handleCreateHabit = useCallback(
-    async (input: {
-      title: string;
-      attribute: CoreAttributeKey;
-      xpReward: number;
-      frequency: 'daily' | 'weekly';
-    }) => {
-      if (!user) return;
-      await createHabitItem(user.uid, input);
-    },
-    [user]
-  );
+    await setQuestCompletedState(user.uid, quest.id, true);
 
-  const handleCheckInHabit = useCallback(
-    async (habit: Habit) => {
-      if (!user) return;
-      const today = getTodayIsoDate();
-      if (habit.lastCompletedDate === today) return;
-      const yesterday = getYesterdayIsoDate();
-      const nextHabitStreak =
-        habit.lastCompletedDate === yesterday ? habit.streak + 1 : 1;
+    const otherDailies = quests.filter((q) => q.type === 'main' && q.id !== quest.id);
+    const allMainDone =
+      quest.type === 'main' && otherDailies.length > 0 && otherDailies.every((q) => q.completed);
+    const totalXp = allMainDone ? finalAmount + 50 : finalAmount;
 
-      await updateHabitCompletion(user.uid, habit.id, nextHabitStreak, today);
-      await applyProgressionDelta({
-        xpDelta: habit.xpReward,
-        attribute: habit.attribute,
-        attributeDelta: 1,
-        actionLabel: `Habit: ${habit.title}`,
-        source: 'habit',
-        advanceStreak: true,
-      });
-    },
-    [user, applyProgressionDelta]
-  );
+    const completedCount = quests.filter((q) => q.completed).length + 1;
+    await applyProgressionDelta({
+      xpDelta: totalXp,
+      attribute: quest.attribute || mapCategoryToAttribute(quest.category),
+      attributeDelta: bonus ? 2 : 1,
+      actionLabel: allMainDone ? `${action} + Daily Bonus` : action,
+      source: 'quest',
+      advanceStreak: true,
+      questsCompletedOverride: completedCount,
+    });
+  };
 
-  const handleDeleteHabit = useCallback(
-    async (habitId: string) => {
-      if (!user) return;
-      await removeHabitItem(user.uid, habitId);
-    },
-    [user]
-  );
+  const resetQuest = async (questId: string) => {
+    if (!user) return;
+    await setQuestCompletedState(user.uid, questId, false);
+  };
 
-  const handleCompleteFocusCycle = useCallback(
-    async (minutes: number, attribute: CoreAttributeKey) => {
-      const xpAward = Math.max(15, minutes);
-      await applyProgressionDelta({
-        xpDelta: xpAward,
-        attribute,
-        attributeDelta: 1,
-        actionLabel: `Completed ${minutes}m Focus Cycle`,
-        source: 'focus',
-        advanceStreak: true,
-      });
-    },
-    [applyProgressionDelta]
-  );
+  const deleteQuest = async (questId: string) => {
+    if (!user) return;
+    await removeQuestItem(user.uid, questId);
+  };
 
-  const handleLogSetback = useCallback(
-    async (amount: number, reason: string) => {
-      await applyProgressionDelta({
-        xpDelta: -Math.abs(amount),
-        attribute: 'discipline',
-        attributeDelta: 0,
-        actionLabel: reason,
-        source: 'penalty',
-        advanceStreak: false,
-      });
-    },
-    [applyProgressionDelta]
-  );
+  const handleCheckInHabit = async (habit: Habit) => {
+    if (!user) return;
+    const today = getTodayIsoDate();
+    if (habit.lastCompletedDate === today) return;
+    const yesterday = getYesterdayIsoDate();
+    const nextHabitStreak = habit.lastCompletedDate === yesterday ? habit.streak + 1 : 1;
 
-  const handleSavePreferences = useCallback(
-    async (next: GrindOSPreferences) => {
-      setPreferences(next);
-      if (!user) return { syncedToCloud: false };
-      return savePreferences(user.uid, next);
-    },
-    [user]
-  );
+    await updateHabitCompletion(user.uid, habit.id, nextHabitStreak, today);
+    await applyProgressionDelta({
+      xpDelta: habit.xpReward,
+      attribute: habit.attribute,
+      attributeDelta: 1,
+      actionLabel: `GRINDOS: Habit — ${habit.title}`,
+      source: 'habit',
+      advanceStreak: true,
+    });
+  };
 
-  const handleRefreshCrossNode = useCallback(async () => {
+  const handleDeleteHabit = async (habitId: string) => {
+    if (!user) return;
+    await removeHabitItem(user.uid, habitId);
+  };
+
+  const handleLogFocusNow = async () => {
+    setTimerRunning(false);
+    setSecondsLeft(presetMinutes * 60);
+    const xpAward = Math.max(15, presetMinutes);
+    await applyProgressionDelta({
+      xpDelta: xpAward,
+      attribute: focusAttribute,
+      attributeDelta: 1,
+      actionLabel: `GRINDOS: ${presetMinutes}m Focus Cycle`,
+      source: 'focus',
+      advanceStreak: true,
+    });
+  };
+
+  const handlePenalty = async (amount: number, action: string) => {
+    await applyProgressionDelta({
+      xpDelta: -Math.abs(amount),
+      attribute: 'discipline',
+      attributeDelta: 0,
+      actionLabel: `GRINDOS: ${action}`,
+      source: 'penalty',
+      advanceStreak: false,
+    });
+  };
+
+  const handleSavePreferences = async (next: GrindOSPreferences) => {
+    setPreferences(next);
+    if (!user) return { syncedToCloud: false };
+    return savePreferences(user.uid, next);
+  };
+
+  const handleRefreshCrossNode = async () => {
     if (!user) return;
     setRefreshingCrossNode(true);
     try {
@@ -492,7 +613,33 @@ export default function App() {
     } finally {
       setRefreshingCrossNode(false);
     }
-  }, [user]);
+  };
+
+  const handleDownloadLogo = () => {
+    const svgData = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#3b82f6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polygon points='13 2 3 14 12 14 11 22 21 10 12 10 13 2'></polygon></svg>`;
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    const img = new Image();
+    canvas.width = 1024;
+    canvas.height = 1024;
+    const svgBlob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(svgBlob);
+    img.onload = () => {
+      if (ctx) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, 1024, 1024);
+        const pngUrl = canvas.toDataURL('image/png');
+        const link = document.createElement('a');
+        link.href = pngUrl;
+        link.download = 'grindos-logo.png';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.src = url;
+  };
 
   const CallbackHandler = () => {
     const [searchParams] = useSearchParams();
@@ -503,8 +650,7 @@ export default function App() {
     const passportId = searchParams.get('passport_id');
     const errorParam = searchParams.get('error');
     const errorDesc = searchParams.get('error_description');
-    const cancelledParam =
-      searchParams.get('cancelled') || searchParams.get('canceled');
+    const cancelledParam = searchParams.get('cancelled') || searchParams.get('canceled');
     const statusParam = searchParams.get('status');
     const processedRef = useRef<string | null>(null);
 
@@ -522,9 +668,7 @@ export default function App() {
           errorParam === 'access_denied'
         ) {
           if (active) {
-            setSystemError(
-              'Passport sign-in was cancelled. Click Login with Passport whenever you are ready.'
-            );
+            setSystemError('Passport sign-in was cancelled. You can return to Passport anytime.');
             navigate('/', { replace: true });
           }
           return;
@@ -571,7 +715,6 @@ export default function App() {
           return;
         }
 
-        // If Passport redirected without an explicit auth_token, verify whether Firebase already holds a valid session
         await auth.authStateReady();
         if (!active) return;
 
@@ -591,7 +734,7 @@ export default function App() {
         setSystemError(
           passportId
             ? 'Invalid Passport callback state: missing verified authentication token.'
-            : 'No verified Passport session found. Please sign in through Passport.'
+            : 'Invalid callback access: no verified Passport session was provided.'
         );
         navigate('/', { replace: true });
       };
@@ -603,41 +746,77 @@ export default function App() {
     }, [authToken, passportId, errorParam, errorDesc, cancelledParam, statusParam]);
 
     return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center gap-5 p-6">
-        <div className="w-12 h-12 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
-        <div className="text-center space-y-1">
-          <p className="text-sm font-semibold text-white">Verifying Passport Session</p>
-          <p className="text-xs text-slate-400">
-            Syncing your StarVortexAI identity with GrindOS...
-          </p>
+      <div className="min-h-screen bg-black flex flex-col items-center justify-center gap-6 p-6">
+        <div className="relative">
+          <motion.div
+            animate={{ rotate: 360 }}
+            transition={{ duration: 1, repeat: Infinity, ease: 'linear' }}
+            className="w-16 h-16 border-4 border-indigo-500 border-t-transparent rounded-full"
+          />
+          <Shield className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-6 h-6 text-indigo-500 animate-pulse" />
         </div>
+        <p className="text-zinc-500 font-mono text-[10px] animate-pulse uppercase tracking-[0.2em]">
+          Validating Passport Credentials...
+        </p>
       </div>
     );
   };
 
-  const MainWorkspace = () => {
-    const questsCompletedCount = useMemo(
-      () => quests.filter((q) => q.completed).length,
-      [quests]
+  const DashboardContent = () => {
+    const today = getTodayIsoDate();
+
+    const radarData = useMemo(() => {
+      if (!profile) return [];
+      return CORE_ATTRIBUTES.map((attr) => ({
+        subject: attr.label,
+        A: Math.min(100, profile.stats[attr.key] || 0),
+        raw: profile.stats[attr.key] || 0,
+        fullMark: 100,
+      }));
+    }, [profile]);
+
+    const levelProgress = useMemo(
+      () => computeLevelProgress(profile?.xp || 0),
+      [profile?.xp]
     );
+
+    const rankProgress = useMemo(
+      () => computeNextRankProgress(profile?.xp || 0, profile?.rank || 'Novice'),
+      [profile?.xp, profile?.rank]
+    );
+
+    const xpToday = useMemo(() => {
+      const todayStr = new Date().toDateString();
+      return activities.reduce((acc, curr) => {
+        let d: Date | null = null;
+        if (typeof curr.timestamp === 'number') d = new Date(curr.timestamp);
+        else if (
+          curr.timestamp &&
+          typeof (curr.timestamp as { toDate?: () => Date }).toDate === 'function'
+        ) {
+          d = (curr.timestamp as { toDate: () => Date }).toDate();
+        }
+        return d && d.toDateString() === todayStr && curr.xpGained > 0
+          ? acc + curr.xpGained
+          : acc;
+      }, 0);
+    }, [activities]);
 
     if (systemError) {
       return (
-        <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-slate-900 border border-rose-800/60 rounded-xl p-8 space-y-5">
-            <div className="flex items-center gap-3 text-rose-400">
-              <ShieldAlert className="w-6 h-6 shrink-0" />
-              <h1 className="text-lg font-semibold text-white">Authentication Notice</h1>
-            </div>
-            <p className="text-sm text-slate-300 leading-relaxed">{systemError}</p>
-            <div className="flex flex-col sm:flex-row gap-3 pt-2">
+        <div className="min-h-screen bg-black text-white flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-zinc-950 border border-rose-900/50 p-8 rounded-2xl text-center space-y-4">
+            <ShieldAlert className="w-12 h-12 text-rose-500 mx-auto" />
+            <h1 className="text-xl font-bold">System Notice</h1>
+            <p className="text-zinc-400 text-sm">{systemError}</p>
+            <div className="flex flex-col gap-3">
               <button
                 type="button"
                 onClick={() => {
                   setSystemError(null);
                   handleLogin();
                 }}
-                className="flex-1 py-2.5 px-4 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded-lg transition-colors"
+                className="w-full py-3 bg-blue-600 hover:bg-blue-500 rounded-xl font-bold transition-colors text-sm"
               >
                 Login with Passport
               </button>
@@ -647,9 +826,9 @@ export default function App() {
                   setSystemError(null);
                   navigate('/', { replace: true });
                 }}
-                className="flex-1 py-2.5 px-4 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-lg transition-colors"
+                className="w-full py-3 bg-zinc-900 hover:bg-zinc-800 rounded-xl font-bold transition-colors text-sm border border-zinc-800"
               >
-                Return to Home
+                Return to GrindOS
               </button>
             </div>
           </div>
@@ -659,178 +838,212 @@ export default function App() {
 
     if (loading) {
       return (
-        <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center gap-4 p-6">
-          <div className="w-10 h-10 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
-          <p className="text-sm font-medium text-slate-300">
-            {user ? 'Loading your StarVortexAI profile...' : 'Starting GrindOS...'}
-          </p>
+        <div className="min-h-screen bg-black flex flex-col items-center justify-center gap-6 p-6">
+          <div className="relative">
+            <motion.div
+              animate={{ rotate: 360 }}
+              transition={{ duration: 1, repeat: Infinity, ease: 'linear' }}
+              className="w-16 h-16 border-4 border-blue-500 border-t-transparent rounded-full shadow-[0_0_20px_rgba(59,130,246,0.3)]"
+            />
+            <Zap className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-6 h-6 text-blue-500 animate-pulse" />
+          </div>
+          <div className="text-center space-y-2">
+            <p className="text-white font-bold tracking-tighter text-xl">GrindOS</p>
+            <p className="text-zinc-500 font-mono text-[10px] animate-pulse uppercase tracking-[0.2em]">
+              {user ? 'Synchronizing Neural Link...' : 'Booting Core Systems...'}
+            </p>
+          </div>
         </div>
       );
     }
 
     if (!user) {
       return (
-        <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-          {/* Top Bar (3-zone contract) */}
-          <header className="border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md sticky top-0 z-40">
-            <div className="max-w-6xl mx-auto px-6 py-4 flex items-center justify-between gap-8">
-              <a
-                href="/"
-                className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 flex items-center gap-2"
-              >
-                <Zap className="w-5 h-5 text-blue-500" />
-                GrindOS
-              </a>
-
-              <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-300">
-                <a href="#progression" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
-                  Progression
-                </a>
-                <a href="#attributes" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
-                  Attributes
-                </a>
-                <a href="#ecosystem" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
-                  Ecosystem
-                </a>
-                <a
-                  href="https://starvortexai.com"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="hover:text-white transition-colors whitespace-nowrap shrink-0"
-                >
-                  Mainframe
-                </a>
-              </nav>
-
-              <div className="shrink-0">
-                <button
-                  type="button"
-                  onClick={handleLogin}
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  Login with Passport
-                </button>
+        <div className="min-h-screen bg-black text-white selection:bg-blue-500/30 overflow-x-hidden">
+          {/* Navigation */}
+          <nav className="fixed top-0 w-full z-50 bg-black/50 backdrop-blur-xl border-b border-white/5 px-6 py-4">
+            <div className="max-w-7xl mx-auto flex justify-between items-center">
+              <div className="flex items-center gap-2">
+                <Zap className="w-6 h-6 text-blue-500 fill-blue-500/20" />
+                <span className="font-bold tracking-tighter text-xl uppercase">GrindOS</span>
               </div>
-            </div>
-          </header>
-
-          {/* Hero */}
-          <main className="flex-1">
-            <section className="max-w-6xl mx-auto px-6 py-20 lg:py-28">
-              <div className="max-w-3xl space-y-6">
-                <p className="text-xs font-semibold text-blue-400 tracking-wide">
-                  StarVortexAI Productivity & Profile Node
-                </p>
-                <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tight text-white leading-[1.1] text-balance">
-                  Your central profile, XP, and Vortex Rank manager.
-                </h1>
-                <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-2xl">
-                  GrindOS unifies your daily quests, recurring habits, and focus cycles into a single StarVortexAI progression record—syncing your Level, Vortex Rank, Titles, and Core Attributes in real time.
-                </p>
-                <div className="flex flex-wrap items-center gap-4 pt-2">
-                  <button
-                    type="button"
-                    onClick={handleLogin}
-                    className="px-6 py-3 bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold rounded-lg transition-colors flex items-center gap-2 whitespace-nowrap shrink-0"
-                  >
-                    Login with Passport
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                  <a
-                    href="https://starvortexai.com"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-6 py-3 bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 text-sm font-semibold rounded-lg transition-colors flex items-center gap-2 whitespace-nowrap shrink-0"
-                  >
-                    StarVortexAI Mainframe
-                    <ExternalLink className="w-4 h-4" />
-                  </a>
-                </div>
-              </div>
-            </section>
-
-            {/* Core Progression & Attributes */}
-            <section id="progression" className="border-t border-slate-800/80 bg-slate-900/30">
-              <div className="max-w-6xl mx-auto px-6 py-16 grid grid-cols-1 md:grid-cols-3 gap-6">
-                <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-6 space-y-2">
-                  <TrendingUp className="w-5 h-5 text-blue-400" />
-                  <h2 className="text-base font-semibold text-white">Unified XP & Leveling</h2>
-                  <p className="text-sm text-slate-400 leading-relaxed">
-                    Every completed quest, daily habit check-in, and focus cycle advances your global StarVortexAI Level and Rank.
-                  </p>
-                </div>
-
-                <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-6 space-y-2">
-                  <Award className="w-5 h-5 text-emerald-400" />
-                  <h2 className="text-base font-semibold text-white">Vortex Rank & Titles</h2>
-                  <p className="text-sm text-slate-400 leading-relaxed">
-                    Progress from Novice through Visionary while preserving special ecosystem ranks and unlocked titles.
-                  </p>
-                </div>
-
-                <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-6 space-y-2">
-                  <Layers className="w-5 h-5 text-blue-400" />
-                  <h2 className="text-base font-semibold text-white">Cross-Node Sync</h2>
-                  <p className="text-sm text-slate-400 leading-relaxed">
-                    Sign in once with Passport to keep Mainframe, FireInk, ExplainerX, Chronos, and GrindOS aligned.
-                  </p>
-                </div>
-              </div>
-            </section>
-
-            {/* 5 Core Attributes */}
-            <section id="attributes" className="border-t border-slate-800/80">
-              <div className="max-w-6xl mx-auto px-6 py-16 space-y-8">
-                <div>
-                  <h2 className="text-2xl font-bold text-white">Five Core Attributes</h2>
-                  <p className="text-sm text-slate-400 mt-1">
-                    Balanced personal growth tracked across every productivity action.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-                  {CORE_ATTRIBUTES.map((attr) => (
-                    <div
-                      key={attr.key}
-                      className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-1.5"
-                    >
-                      <h3 className="text-sm font-semibold text-white">{attr.label}</h3>
-                      <p className="text-xs text-slate-400 leading-relaxed">{attr.description}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </section>
-
-            {/* Ecosystem */}
-            <section id="ecosystem" className="border-t border-slate-800/80 bg-slate-900/30">
-              <div className="max-w-6xl mx-auto px-6 py-16 flex flex-col md:flex-row md:items-center justify-between gap-8">
-                <div className="space-y-2 max-w-xl">
-                  <h2 className="text-2xl font-bold text-white">One StarVortexAI Identity</h2>
-                  <p className="text-sm text-slate-400 leading-relaxed">
-                    Authentication is handled exclusively by StarVortex Passport. No separate GrindOS password or duplicate registration required.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleLogin}
-                  className="px-6 py-3 bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 self-start md:self-auto"
-                >
-                  Login with Passport
-                </button>
-              </div>
-            </section>
-          </main>
-
-          <footer className="border-t border-slate-800/80 py-6 px-6">
-            <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
-              <span>GrindOS · StarVortexAI Ecosystem</span>
               <div className="flex items-center gap-6">
                 <a
                   href="https://starvortexai.com"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="hover:text-slate-300 transition-colors"
+                  className="hidden sm:inline text-xs font-mono uppercase tracking-widest text-zinc-400 hover:text-white transition-colors"
+                >
+                  Mainframe
+                </a>
+                <button
+                  type="button"
+                  onClick={handleLogin}
+                  className="text-sm font-mono uppercase tracking-widest hover:text-blue-400 transition-colors"
+                >
+                  [ Login with Passport ]
+                </button>
+              </div>
+            </div>
+          </nav>
+
+          {/* Hero Section */}
+          <section className="relative pt-32 pb-20 px-6 overflow-hidden">
+            <div className="absolute top-0 left-1/2 -translate-x-1/2 w-full h-full pointer-events-none">
+              <div className="absolute top-[-10%] left-[-10%] w-[50%] h-[50%] bg-blue-600/10 blur-[120px] rounded-full animate-pulse" />
+              <div className="absolute bottom-[-10%] right-[-10%] w-[50%] h-[50%] bg-purple-600/10 blur-[120px] rounded-full animate-pulse" />
+            </div>
+
+            <div className="max-w-7xl mx-auto relative z-10">
+              <div className="flex flex-col items-center text-center">
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.9 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ duration: 0.5 }}
+                  className="mb-6 inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 text-[10px] font-mono uppercase tracking-[0.2em]"
+                >
+                  <Zap className="w-3 h-3 fill-current" />
+                  StarVortexAI Ecosystem // Profile & Progression Node
+                </motion.div>
+
+                <motion.h1
+                  initial={{ opacity: 0, y: 20 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: 0.1 }}
+                  className="text-6xl md:text-8xl lg:text-9xl font-black tracking-tighter leading-[0.85] mb-8 uppercase italic"
+                >
+                  Master The <br />
+                  <span className="text-transparent bg-clip-text bg-gradient-to-r from-indigo-500 via-indigo-400 to-purple-500">
+                    Neural Lattice
+                  </span>
+                </motion.h1>
+
+                <motion.p
+                  initial={{ opacity: 0, y: 20 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: 0.2 }}
+                  className="max-w-2xl text-zinc-400 text-lg md:text-xl leading-relaxed mb-12"
+                >
+                  GrindOS is the progression engine of the StarVortexAI ecosystem.
+                  Track quests, daily habits, and focus cycles to advance your global Level, Vortex Rank, and Core Attributes.
+                </motion.p>
+
+                <motion.div
+                  initial={{ opacity: 0, y: 20 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: 0.3 }}
+                  className="flex flex-col sm:flex-row gap-4 w-full sm:w-auto"
+                >
+                  <button
+                    type="button"
+                    onClick={handleLogin}
+                    className="group relative px-8 py-4 bg-white text-black font-black rounded-sm overflow-hidden transition-all hover:scale-105 active:scale-95"
+                  >
+                    <span className="relative z-10 flex items-center justify-center gap-2 uppercase tracking-tighter italic">
+                      Login with Passport{' '}
+                      <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      document.getElementById('features')?.scrollIntoView({ behavior: 'smooth' })
+                    }
+                    className="px-8 py-4 bg-zinc-900 text-white font-bold rounded-sm border border-zinc-800 hover:bg-zinc-800 transition-all uppercase tracking-tighter italic"
+                  >
+                    View Specs
+                  </button>
+                </motion.div>
+              </div>
+            </div>
+          </section>
+
+          {/* Features Grid */}
+          <section id="features" className="py-24 px-6 relative">
+            <div className="max-w-7xl mx-auto">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-px bg-white/5 border border-white/5">
+                {[
+                  {
+                    icon: <Target className="w-8 h-8 text-blue-500" />,
+                    title: 'Quest Orchestration',
+                    desc: 'Break down complex goals into executable main and side quests with real-time XP rewards.',
+                  },
+                  {
+                    icon: <TrendingUp className="w-8 h-8 text-purple-500" />,
+                    title: 'Stat Evolution',
+                    desc: 'Monitor your growth across 5 core dimensions: Knowledge, Skill, Relationships, Creation, and Discipline.',
+                  },
+                  {
+                    icon: <Shield className="w-8 h-8 text-emerald-500" />,
+                    title: 'Vortex Rank Ladder',
+                    desc: 'Climb from Novice to Visionary while keeping unlocked titles and special ranks synced across StarVortexAI.',
+                  },
+                  {
+                    icon: <Layers className="w-8 h-8 text-indigo-500" />,
+                    title: 'Passport Sync',
+                    desc: 'Single sign-on via StarVortex Passport keeps your identity, XP, and node activity unified.',
+                  },
+                  {
+                    icon: <Zap className="w-8 h-8 text-yellow-500" />,
+                    title: 'Focus & Habits',
+                    desc: 'Lock in daily habit streaks and timed focus blocks that feed directly into your global XP.',
+                  },
+                  {
+                    icon: <History className="w-8 h-8 text-pink-500" />,
+                    title: 'Cross-Node Overview',
+                    desc: 'See activated StarVortexAI nodes and jump straight between Mainframe, FireInk, ExplainerX, and Chronos.',
+                  },
+                ].map((feature, i) => (
+                  <div
+                    key={i}
+                    className="bg-black p-12 hover:bg-zinc-900/50 transition-colors group"
+                  >
+                    <div className="mb-6 group-hover:scale-110 transition-transform duration-500">
+                      {feature.icon}
+                    </div>
+                    <h3 className="text-xl font-bold mb-4 uppercase italic tracking-tight">
+                      {feature.title}
+                    </h3>
+                    <p className="text-zinc-500 leading-relaxed text-sm">{feature.desc}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+
+          {/* CTA Section */}
+          <section className="py-24 px-6">
+            <div className="max-w-4xl mx-auto text-center bg-gradient-to-b from-zinc-900 to-black border border-white/5 p-16 rounded-2xl relative overflow-hidden">
+              <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-blue-500 via-purple-500 to-blue-500" />
+              <h2 className="text-4xl md:text-6xl font-black mb-8 uppercase italic tracking-tighter">
+                Ready to <span className="text-blue-500">Level Up?</span>
+              </h2>
+              <p className="text-zinc-400 mb-12 text-lg">
+                Connect your StarVortex Passport to manage your global profile, Vortex Rank, and daily grind.
+              </p>
+              <button
+                type="button"
+                onClick={handleLogin}
+                className="px-12 py-5 bg-blue-600 hover:bg-blue-500 text-white font-black rounded-sm transition-all hover:scale-105 active:scale-95 uppercase tracking-tighter italic"
+              >
+                Login with Passport
+              </button>
+            </div>
+          </section>
+
+          {/* Footer */}
+          <footer className="py-12 px-6 border-t border-white/5">
+            <div className="max-w-7xl mx-auto flex flex-col md:flex-row justify-between items-center gap-8">
+              <div className="flex items-center gap-2">
+                <Zap className="w-5 h-5 text-zinc-500" />
+                <span className="font-bold tracking-tighter text-zinc-500 uppercase">GrindOS</span>
+              </div>
+              <div className="flex gap-8 text-[10px] font-mono text-zinc-600 uppercase tracking-widest">
+                <a
+                  href="https://starvortexai.com"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:text-white transition-colors"
                 >
                   Mainframe
                 </a>
@@ -838,10 +1051,13 @@ export default function App() {
                   href="https://passport.starvortexai.com"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="hover:text-slate-300 transition-colors"
+                  className="hover:text-white transition-colors"
                 >
                   Passport
                 </a>
+              </div>
+              <div className="text-[10px] font-mono text-zinc-700 uppercase tracking-widest">
+                StarVortexAI Ecosystem // GrindOS
               </div>
             </div>
           </footer>
@@ -851,34 +1067,38 @@ export default function App() {
 
     if (!profile) {
       return (
-        <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center gap-4 p-6">
-          <div className="w-10 h-10 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
-          <p className="text-sm font-medium text-slate-300">
-            Initializing your StarVortexAI profile...
+        <div className="min-h-screen bg-black flex flex-col items-center justify-center gap-6 p-6">
+          <div className="relative">
+            <motion.div
+              animate={{ rotate: 360 }}
+              transition={{ duration: 1, repeat: Infinity, ease: 'linear' }}
+              className="w-16 h-16 border-4 border-blue-500 border-t-transparent rounded-full"
+            />
+            <Zap className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-6 h-6 text-blue-500 animate-pulse" />
+          </div>
+          <p className="text-zinc-500 font-mono text-[10px] animate-pulse uppercase tracking-[0.2em]">
+            Loading Ecosystem Profile...
           </p>
         </div>
       );
     }
 
-    return (
-      <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-        {/* Authenticated Top Navigation (3-zone contract) */}
-        <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md">
-          <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3.5 flex items-center justify-between gap-8">
-            <button
-              type="button"
-              onClick={() => setActiveTab('overview')}
-              className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 flex items-center gap-2"
-            >
-              <Zap className="w-5 h-5 text-blue-500" />
-              GrindOS
-            </button>
+    const mm = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
+    const ss = String(secondsLeft % 60).padStart(2, '0');
 
-            <nav className="hidden md:flex items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-lg">
+    return (
+      <div className="min-h-screen bg-black text-zinc-100 font-sans selection:bg-blue-500/30 overflow-x-hidden">
+        <header className="sticky top-0 z-50 bg-black/80 backdrop-blur-md border-b border-zinc-900 px-4 py-3 text-zinc-100">
+          <div className="max-w-5xl mx-auto flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 shrink-0">
+              <Zap className="w-6 h-6 text-blue-500" />
+              <span className="font-bold tracking-tighter text-xl">GrindOS</span>
+            </div>
+
+            <nav className="hidden md:flex items-center gap-1 bg-zinc-950 border border-zinc-800 p-1 rounded-lg">
               {(
                 [
-                  { id: 'overview', label: 'Overview' },
-                  { id: 'quests', label: 'Quests & Habits' },
+                  { id: 'dashboard', label: 'Dashboard' },
                   { id: 'profile', label: 'Profile & Ranks' },
                   { id: 'ecosystem', label: 'Ecosystem' },
                 ] as const
@@ -887,11 +1107,12 @@ export default function App() {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  className={cn(
+                    'px-3 py-1.5 rounded-md text-xs font-mono uppercase tracking-wider transition-colors whitespace-nowrap',
                     activeTab === tab.id
-                      ? 'bg-slate-800 text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
+                      ? 'bg-blue-600 text-white font-bold'
+                      : 'text-zinc-500 hover:text-white'
+                  )}
                 >
                   {tab.label}
                 </button>
@@ -899,31 +1120,38 @@ export default function App() {
             </nav>
 
             <div className="flex items-center gap-4 shrink-0">
-              <div className="hidden sm:block text-right">
-                <p className="text-xs font-semibold text-white truncate max-w-[160px]">
+              <div className="hidden sm:flex flex-col items-end">
+                <span className="text-[10px] font-mono text-blue-400 uppercase tracking-wider">
+                  {preferences.activeTitle || profile.rank}
+                </span>
+                <span className="text-sm font-bold tracking-tight">
                   {profile.displayName || profile.email}
-                </p>
-                <p className="text-[11px] text-slate-400 tabular-nums">
-                  {profile.rank} · Lv {profile.level}
-                </p>
+                </span>
               </div>
               <button
                 type="button"
-                onClick={handleLogout}
-                className="px-3 py-2 bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                onClick={handleDownloadLogo}
+                title="Download Logo"
+                className="p-2 hover:bg-zinc-900 rounded-lg transition-colors text-zinc-500 hover:text-blue-500"
               >
-                <LogOut className="w-3.5 h-3.5" />
-                Sign Out
+                <Download className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                title="Sign Out"
+                className="p-2 hover:bg-zinc-900 rounded-lg transition-colors text-zinc-500 hover:text-white"
+              >
+                <LogOut className="w-5 h-5" />
               </button>
             </div>
           </div>
 
-          {/* Mobile Tab Bar */}
-          <div className="md:hidden border-t border-slate-800/80 px-4 py-2 flex items-center gap-2 overflow-x-auto">
+          {/* Mobile Tabs */}
+          <div className="md:hidden max-w-5xl mx-auto mt-2.5 pt-2.5 border-t border-zinc-900 flex items-center gap-2 overflow-x-auto">
             {(
               [
-                { id: 'overview', label: 'Overview' },
-                { id: 'quests', label: 'Quests & Habits' },
+                { id: 'dashboard', label: 'Dashboard' },
                 { id: 'profile', label: 'Profile & Ranks' },
                 { id: 'ecosystem', label: 'Ecosystem' },
               ] as const
@@ -932,11 +1160,12 @@ export default function App() {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                className={cn(
+                  'px-3 py-1.5 rounded-md text-[11px] font-mono uppercase tracking-wider transition-colors whitespace-nowrap shrink-0',
                   activeTab === tab.id
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-400 hover:text-white'
-                }`}
+                    ? 'bg-blue-600 text-white font-bold'
+                    : 'bg-zinc-900 text-zinc-400'
+                )}
               >
                 {tab.label}
               </button>
@@ -944,43 +1173,492 @@ export default function App() {
           </div>
         </header>
 
-        {/* Active Workspace Content */}
-        <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8">
-          {activeTab === 'overview' && (
-            <OverviewTab
-              profile={profile}
-              preferences={preferences}
-              quests={quests}
-              habits={habits}
-              activities={activities}
-              onCompleteQuest={handleCompleteQuest}
-              onCheckInHabit={handleCheckInHabit}
-              onCompleteFocusCycle={handleCompleteFocusCycle}
-              onNavigateTab={setActiveTab}
-            />
+        <main className="max-w-5xl mx-auto p-4 sm:p-8 space-y-8">
+          {usingLocalSubcollections && activeTab === 'dashboard' && (
+            <div className="bg-zinc-950 border border-amber-900/50 rounded-xl px-4 py-3 text-xs text-amber-300 font-mono">
+              Quest/Habit lists are saved locally on this browser while XP, Level, Vortex Rank, Titles, and Attributes sync directly to Firestore.
+            </div>
           )}
 
-          {activeTab === 'quests' && (
-            <QuestsHabitsTab
-              quests={quests}
-              habits={habits}
-              usingLocalSubcollections={usingLocalSubcollections}
-              onCreateQuest={handleCreateQuest}
-              onCompleteQuest={handleCompleteQuest}
-              onResetQuest={handleResetQuest}
-              onDeleteQuest={handleDeleteQuest}
-              onCreateHabit={handleCreateHabit}
-              onCheckInHabit={handleCheckInHabit}
-              onDeleteHabit={handleDeleteHabit}
-              onLogSetback={handleLogSetback}
-            />
+          {activeTab === 'dashboard' && (
+            <>
+              {/* Level & XP Section */}
+              <section className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                <Card className="md:col-span-2 flex flex-col justify-center space-y-5">
+                  <div className="flex items-end justify-between">
+                    <div>
+                      <h2 className="text-xs font-mono text-zinc-500 uppercase tracking-widest mb-1">
+                        Current Level
+                      </h2>
+                      <div className="flex items-baseline gap-3">
+                        <span className="text-7xl font-black tracking-tighter text-white tabular-nums">
+                          {profile.level}
+                        </span>
+                        <span className="text-blue-500 font-mono text-sm uppercase tracking-widest">
+                          {profile.rank}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="flex items-center justify-end gap-2 text-orange-500 mb-1">
+                        <Flame className="w-4 h-4 fill-orange-500/20" />
+                        <span className="font-bold tabular-nums">{profile.streak} Day Streak</span>
+                      </div>
+                      <div className="text-xs font-mono text-zinc-500 uppercase tabular-nums">
+                        {levelProgress.xpInLevel} / {XP_PER_LEVEL} XP · {profile.xp.toLocaleString()} Total
+                      </div>
+                    </div>
+                  </div>
+
+                  <ProgressBar progress={levelProgress.percent} />
+
+                  <div className="pt-1 flex items-center justify-between text-[11px] font-mono text-zinc-500">
+                    <span>
+                      {rankProgress.isSpecialRank
+                        ? `Special Rank: ${rankProgress.currentRank}`
+                        : rankProgress.nextRank
+                          ? `Next Rank: ${rankProgress.nextRank.name}`
+                          : 'Max Standard Rank Reached'}
+                    </span>
+                    <span className="tabular-nums">
+                      {rankProgress.nextRank ? `${rankProgress.xpToNext} XP to go` : '100%'}
+                    </span>
+                  </div>
+                </Card>
+
+                <Card title="Daily Stats" className="flex flex-col justify-center">
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-1">
+                      <p className="text-[10px] font-mono text-zinc-500 uppercase">XP Today</p>
+                      <p className="text-2xl font-bold text-white tabular-nums">+{xpToday}</p>
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-[10px] font-mono text-zinc-500 uppercase">Quests</p>
+                      <p className="text-2xl font-bold text-white tabular-nums">
+                        {quests.filter((q) => q.completed).length}/{quests.length}
+                      </p>
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-[10px] font-mono text-zinc-500 uppercase">Habits</p>
+                      <p className="text-2xl font-bold text-white tabular-nums">
+                        {habits.filter((h) => h.lastCompletedDate === today).length}/{habits.length}
+                      </p>
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-[10px] font-mono text-zinc-500 uppercase">Awards</p>
+                      <p className="text-2xl font-bold text-white tabular-nums">
+                        {profile.achievements}
+                      </p>
+                    </div>
+                  </div>
+                </Card>
+              </section>
+
+              {/* Quests, Habits, Focus & Attributes */}
+              <section className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                {/* Left 2 Columns */}
+                <div className="lg:col-span-2 space-y-8">
+                  {/* Active Quests */}
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-xl font-bold flex items-center gap-2">
+                        <Trophy className="w-5 h-5 text-yellow-500" />
+                        Active Quests
+                      </h2>
+                      <div className="flex gap-2">
+                        <span className="text-[10px] font-mono bg-zinc-900 border border-zinc-800 px-2 py-1 rounded text-zinc-500 tabular-nums">
+                          {quests.filter((q) => q.type === 'main').length} MAIN
+                        </span>
+                        <span className="text-[10px] font-mono bg-zinc-900 border border-zinc-800 px-2 py-1 rounded text-zinc-500 tabular-nums">
+                          {quests.filter((q) => q.type === 'side').length} SIDE
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-3">
+                      {quests
+                        .slice()
+                        .sort((a, b) => Number(a.completed) - Number(b.completed))
+                        .map((quest) => (
+                          <motion.div
+                            layout
+                            key={quest.id}
+                            className={cn(
+                              'group flex items-center justify-between p-4 rounded-xl border transition-all',
+                              quest.completed
+                                ? 'bg-zinc-950/50 border-zinc-900 opacity-50'
+                                : 'bg-zinc-900/30 border-zinc-800 hover:border-zinc-700 hover:bg-zinc-900/50'
+                            )}
+                          >
+                            <div className="flex items-center gap-4 min-w-0">
+                              <div
+                                className={cn(
+                                  'w-10 h-10 rounded-lg flex items-center justify-center border shrink-0',
+                                  quest.completed
+                                    ? 'bg-zinc-900 border-zinc-800'
+                                    : 'bg-zinc-800 border-zinc-700'
+                                )}
+                              >
+                                {quest.category === 'study' && (
+                                  <BookOpen className="w-5 h-5 text-blue-400" />
+                                )}
+                                {quest.category === 'physical' && (
+                                  <Dumbbell className="w-5 h-5 text-emerald-400" />
+                                )}
+                                {quest.category === 'home' && (
+                                  <Home className="w-5 h-5 text-rose-400" />
+                                )}
+                                {quest.category === 'social' && (
+                                  <Users className="w-5 h-5 text-pink-400" />
+                                )}
+                                {quest.category === 'project' && (
+                                  <Code className="w-5 h-5 text-purple-400" />
+                                )}
+                                {quest.category === 'productivity' && (
+                                  <ListChecks className="w-5 h-5 text-orange-400" />
+                                )}
+                                {quest.category === 'creative' && (
+                                  <Star className="w-5 h-5 text-indigo-400" />
+                                )}
+                                {(quest.category === 'custom' ||
+                                  ![
+                                    'study',
+                                    'physical',
+                                    'home',
+                                    'social',
+                                    'project',
+                                    'productivity',
+                                    'creative',
+                                  ].includes(quest.category)) && (
+                                  <Zap className="w-5 h-5 text-yellow-400" />
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <h4
+                                  className={cn(
+                                    'font-medium truncate',
+                                    quest.completed && 'line-through text-zinc-600'
+                                  )}
+                                >
+                                  {quest.title}
+                                </h4>
+                                <div className="flex items-center gap-2 mt-1">
+                                  <XPBadge amount={quest.xpReward} />
+                                  <span className="text-[10px] font-mono text-zinc-500 uppercase">
+                                    {quest.type} · {quest.attribute}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            {!quest.completed ? (
+                              <div className="flex gap-2 opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => deleteQuest(quest.id)}
+                                  className="p-2 bg-zinc-800 text-zinc-500 hover:text-rose-500 rounded-lg transition-all"
+                                  title="Delete Quest"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleQuest(quest, true)}
+                                  className="p-2 bg-orange-500/10 text-orange-500 border border-orange-500/20 rounded-lg hover:bg-orange-500 hover:text-white transition-all text-xs font-bold"
+                                  title="Discipline Bonus (+20 XP)"
+                                >
+                                  <Flame className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleQuest(quest, false)}
+                                  className="p-2 bg-blue-600 text-white rounded-lg hover:bg-blue-500 transition-all"
+                                  title="Complete Quest"
+                                >
+                                  <CheckCircle2 className="w-5 h-5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => resetQuest(quest.id)}
+                                  className="p-2 bg-zinc-800 text-zinc-500 hover:text-blue-500 rounded-lg transition-all"
+                                  title="Reset Quest"
+                                >
+                                  <History className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => deleteQuest(quest.id)}
+                                  className="p-2 bg-zinc-800 text-zinc-500 hover:text-rose-500 rounded-lg transition-all"
+                                  title="Delete Quest"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                                <CheckCircle2 className="w-5 h-5 text-emerald-500" />
+                              </div>
+                            )}
+                          </motion.div>
+                        ))}
+
+                      <button
+                        type="button"
+                        onClick={() => setIsAddingQuest(true)}
+                        className="w-full py-4 border-2 border-dashed border-zinc-800 rounded-xl text-zinc-500 hover:text-zinc-300 hover:border-zinc-600 transition-all flex items-center justify-center gap-2 group"
+                      >
+                        <Plus className="w-5 h-5 group-hover:rotate-90 transition-transform" />
+                        <span className="text-sm font-medium">Add Side Quest</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Daily Habits */}
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-xl font-bold flex items-center gap-2">
+                        <Flame className="w-5 h-5 text-orange-500" />
+                        Daily Habits
+                      </h2>
+                      <span className="text-[10px] font-mono bg-zinc-900 border border-zinc-800 px-2 py-1 rounded text-zinc-500 tabular-nums">
+                        {habits.filter((h) => h.lastCompletedDate === today).length}/{habits.length} DONE
+                      </span>
+                    </div>
+
+                    <div className="space-y-3">
+                      {habits.map((habit) => {
+                        const doneToday = habit.lastCompletedDate === today;
+                        return (
+                          <div
+                            key={habit.id}
+                            className={cn(
+                              'flex items-center justify-between p-4 rounded-xl border transition-all',
+                              doneToday
+                                ? 'bg-zinc-950/60 border-zinc-900 opacity-70'
+                                : 'bg-zinc-900/30 border-zinc-800 hover:border-zinc-700'
+                            )}
+                          >
+                            <div className="min-w-0">
+                              <h4 className="font-medium text-white truncate">{habit.title}</h4>
+                              <div className="flex items-center gap-2 mt-1">
+                                <XPBadge amount={habit.xpReward} />
+                                <span className="text-[10px] font-mono text-zinc-500 uppercase tabular-nums">
+                                  {habit.attribute} · {habit.streak}d streak
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                disabled={doneToday}
+                                onClick={() => handleCheckInHabit(habit)}
+                                className={cn(
+                                  'px-3.5 py-2 rounded-lg text-xs font-bold uppercase tracking-wider transition-all',
+                                  doneToday
+                                    ? 'bg-emerald-950/40 text-emerald-400 border border-emerald-900/50 cursor-default'
+                                    : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                )}
+                              >
+                                {doneToday ? 'Done' : 'Check In'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteHabit(habit.id)}
+                                className="p-2 bg-zinc-800 text-zinc-500 hover:text-rose-500 rounded-lg transition-all"
+                                title="Delete Habit"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      <button
+                        type="button"
+                        onClick={() => setIsAddingHabit(true)}
+                        className="w-full py-3.5 border-2 border-dashed border-zinc-800 rounded-xl text-zinc-500 hover:text-zinc-300 hover:border-zinc-600 transition-all flex items-center justify-center gap-2 group"
+                      >
+                        <Plus className="w-4 h-4 group-hover:rotate-90 transition-transform" />
+                        <span className="text-sm font-medium">Add Habit</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Focus Cycle Card */}
+                  <Card title="Focus Cycle">
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div className="flex items-center gap-4">
+                        <div className="p-3 bg-zinc-900 border border-zinc-800 rounded-xl">
+                          <Timer className="w-6 h-6 text-blue-500" />
+                        </div>
+                        <div>
+                          <div className="text-4xl font-black font-mono tracking-tight text-white tabular-nums">
+                            {mm}:{ss}
+                          </div>
+                          <p className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest mt-0.5">
+                            +{Math.max(15, presetMinutes)} XP · {focusAttribute}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {[15, 25, 45].map((mins) => (
+                          <button
+                            key={mins}
+                            type="button"
+                            onClick={() => {
+                              setTimerRunning(false);
+                              setPresetMinutes(mins);
+                              setSecondsLeft(mins * 60);
+                            }}
+                            className={cn(
+                              'px-2.5 py-1.5 rounded-lg text-xs font-mono border transition-colors',
+                              presetMinutes === mins
+                                ? 'bg-blue-600 border-blue-500 text-white'
+                                : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
+                            )}
+                          >
+                            {mins}m
+                          </button>
+                        ))}
+                        <select
+                          aria-label="Focus Attribute"
+                          value={focusAttribute}
+                          onChange={(e) => setFocusAttribute(e.target.value as CoreAttributeKey)}
+                          className="bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
+                        >
+                          {CORE_ATTRIBUTES.map((attr) => (
+                            <option key={attr.key} value={attr.key}>
+                              {attr.label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setTimerRunning((r) => !r)}
+                          className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-lg transition-colors flex items-center gap-1"
+                        >
+                          {timerRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                          {timerRunning ? 'Pause' : 'Start'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTimerRunning(false);
+                            setSecondsLeft(presetMinutes * 60);
+                          }}
+                          className="p-2 bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-white rounded-lg"
+                          title="Reset Timer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleLogFocusNow}
+                          className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-bold rounded-lg transition-colors"
+                        >
+                          Log Complete
+                        </button>
+                      </div>
+                    </div>
+                  </Card>
+                </div>
+
+                {/* Right Column: Attributes, Activity Log, Penalties */}
+                <div className="space-y-8">
+                  <Card title="Attributes">
+                    <div className="h-64 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <RadarChart cx="50%" cy="50%" outerRadius="80%" data={radarData}>
+                          <PolarGrid stroke="#27272a" />
+                          <PolarAngleAxis
+                            dataKey="subject"
+                            tick={{ fill: '#71717a', fontSize: 10 }}
+                          />
+                          <Radar
+                            name="Stats"
+                            dataKey="A"
+                            stroke="#3b82f6"
+                            fill="#3b82f6"
+                            fillOpacity={0.3}
+                          />
+                        </RadarChart>
+                      </ResponsiveContainer>
+                    </div>
+                    <div className="space-y-3 mt-4">
+                      {radarData.map((stat) => (
+                        <div key={stat.subject} className="flex items-center justify-between text-xs">
+                          <span className="text-zinc-500 font-mono uppercase">{stat.subject}</span>
+                          <span className="font-bold text-white tabular-nums">{stat.raw}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </Card>
+
+                  <Card title="Activity Log">
+                    <div className="space-y-4">
+                      {activities.slice(0, 8).map((activity) => (
+                        <div key={activity.id} className="flex items-start justify-between gap-4">
+                          <div className="flex gap-3 min-w-0">
+                            <div className="mt-1.5 w-1.5 h-1.5 rounded-full bg-blue-500 shadow-[0_0_8px_rgba(59,130,246,0.5)] shrink-0" />
+                            <div className="min-w-0">
+                              <p className="text-sm text-zinc-300 leading-tight truncate">
+                                {activity.action}
+                              </p>
+                              <p className="text-[10px] text-zinc-600 font-mono mt-0.5 tabular-nums">
+                                {formatActivityTime(activity.timestamp)}
+                              </p>
+                            </div>
+                          </div>
+                          <XPBadge amount={activity.xpGained} />
+                        </div>
+                      ))}
+                      {activities.length === 0 && (
+                        <p className="text-center text-zinc-600 text-xs py-4 italic">
+                          No recent activity detected.
+                        </p>
+                      )}
+                    </div>
+                  </Card>
+
+                  <Card title="System Penalties" className="border-rose-900/20 bg-rose-950/5">
+                    <div className="space-y-3">
+                      <button
+                        type="button"
+                        onClick={() => handlePenalty(30, 'Procrastinated Day')}
+                        className="w-full flex items-center justify-between p-3 rounded-lg bg-rose-950/20 border border-rose-900/30 hover:bg-rose-900/30 transition-all group"
+                      >
+                        <div className="flex items-center gap-3">
+                          <AlertCircle className="w-4 h-4 text-rose-500" />
+                          <span className="text-xs font-medium text-rose-200">Procrastinated</span>
+                        </div>
+                        <span className="text-xs font-mono text-rose-500 tabular-nums">-30 XP</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handlePenalty(40, 'Avoided Responsibility')}
+                        className="w-full flex items-center justify-between p-3 rounded-lg bg-rose-950/20 border border-rose-900/30 hover:bg-rose-900/30 transition-all group"
+                      >
+                        <div className="flex items-center gap-3">
+                          <ShieldAlert className="w-4 h-4 text-rose-500" />
+                          <span className="text-xs font-medium text-rose-200">Avoided Duty</span>
+                        </div>
+                        <span className="text-xs font-mono text-rose-500 tabular-nums">-40 XP</span>
+                      </button>
+                    </div>
+                  </Card>
+                </div>
+              </section>
+            </>
           )}
 
           {activeTab === 'profile' && (
             <ProfileRanksTab
               profile={profile}
               preferences={preferences}
-              questsCompletedCount={questsCompletedCount}
+              questsCompletedCount={quests.filter((q) => q.completed).length}
               onSavePreferences={handleSavePreferences}
             />
           )}
@@ -995,66 +1673,293 @@ export default function App() {
           )}
         </main>
 
+        {/* Level Up Overlay */}
+        <AnimatePresence>
+          {showLevelUp && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-xl"
+            >
+              <motion.div
+                initial={{ scale: 0.5, y: 20 }}
+                animate={{ scale: 1, y: 0 }}
+                className="text-center"
+              >
+                <motion.div
+                  animate={{ scale: [1, 1.2, 1], rotate: [0, 10, -10, 0] }}
+                  transition={{ duration: 0.5, repeat: 2 }}
+                  className="inline-block p-6 bg-blue-500 rounded-full shadow-[0_0_50px_rgba(59,130,246,0.5)] mb-6"
+                >
+                  <TrendingUp className="w-16 h-16 text-white" />
+                </motion.div>
+                <h2 className="text-6xl font-black tracking-tighter text-white mb-2">LEVEL UP!</h2>
+                <p className="text-blue-400 font-mono uppercase tracking-[0.3em] text-xl">
+                  Reached Level {profile.level} · {profile.rank}
+                </p>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* XP Floating Feedback */}
+        <AnimatePresence>
+          {xpFeedback && (
+            <motion.div
+              key={xpFeedback.id}
+              initial={{ opacity: 0, y: 20, x: '-50%' }}
+              animate={{ opacity: 1, y: -40, x: '-50%' }}
+              exit={{ opacity: 0 }}
+              className={cn(
+                'fixed bottom-10 left-1/2 z-[90] font-black text-2xl tracking-tighter tabular-nums',
+                xpFeedback.amount >= 0 ? 'text-emerald-400' : 'text-rose-400'
+              )}
+            >
+              {xpFeedback.amount >= 0 ? `+${xpFeedback.amount}` : xpFeedback.amount} XP
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Add Quest Modal */}
+        <AnimatePresence>
+          {isAddingQuest && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+            >
+              <motion.div
+                initial={{ scale: 0.9, y: 20 }}
+                animate={{ scale: 1, y: 0 }}
+                className="bg-zinc-950 border border-zinc-800 p-8 rounded-2xl w-full max-w-md shadow-2xl"
+              >
+                <h3 className="text-xl font-bold mb-6 flex items-center gap-2">
+                  <Plus className="w-5 h-5 text-blue-500" />
+                  New Side Quest
+                </h3>
+                <form onSubmit={handleAddQuest} className="space-y-6">
+                  <div className="space-y-2">
+                    <label className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest">
+                      Quest Title
+                    </label>
+                    <input
+                      autoFocus
+                      required
+                      type="text"
+                      value={newQuest.title}
+                      onChange={(e) => setNewQuest({ ...newQuest, title: e.target.value })}
+                      placeholder="e.g. Finish Chapter 4"
+                      className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-blue-500 transition-colors"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <label className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest">
+                        XP Reward
+                      </label>
+                      <input
+                        required
+                        type="number"
+                        min={5}
+                        max={500}
+                        value={newQuest.xp}
+                        onChange={(e) =>
+                          setNewQuest({ ...newQuest, xp: parseInt(e.target.value, 10) || 20 })
+                        }
+                        className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-blue-500 transition-colors"
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <label className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest">
+                        Category
+                      </label>
+                      <select
+                        value={newQuest.category}
+                        onChange={(e) => setNewQuest({ ...newQuest, category: e.target.value })}
+                        className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-blue-500 transition-colors appearance-none"
+                      >
+                        <option value="study">Study (Knowledge)</option>
+                        <option value="physical">Physical (Skill)</option>
+                        <option value="home">Home (Relationships)</option>
+                        <option value="social">Social (Relationships)</option>
+                        <option value="project">Project (Creation)</option>
+                        <option value="productivity">Productivity (Discipline)</option>
+                        <option value="creative">Creative (Creation)</option>
+                        <option value="custom">Custom (Discipline)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    <label className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest">
+                      Quest Type
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setNewQuest({ ...newQuest, type: 'main' })}
+                        className={cn(
+                          'py-2 rounded-lg text-xs font-bold border transition-all',
+                          newQuest.type === 'main'
+                            ? 'bg-blue-600 border-blue-500 text-white'
+                            : 'bg-zinc-900 border-zinc-800 text-zinc-500'
+                        )}
+                      >
+                        Main Quest
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNewQuest({ ...newQuest, type: 'side' })}
+                        className={cn(
+                          'py-2 rounded-lg text-xs font-bold border transition-all',
+                          newQuest.type === 'side'
+                            ? 'bg-purple-600 border-purple-500 text-white'
+                            : 'bg-zinc-900 border-zinc-800 text-zinc-500'
+                        )}
+                      >
+                        Side Quest
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex gap-3 pt-4">
+                    <button
+                      type="button"
+                      onClick={() => setIsAddingQuest(false)}
+                      className="flex-1 py-3 bg-zinc-900 text-zinc-400 font-bold rounded-lg hover:bg-zinc-800 transition-all"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="flex-1 py-3 bg-blue-600 text-white font-bold rounded-lg hover:bg-blue-500 transition-all shadow-[0_0_20px_rgba(59,130,246,0.3)]"
+                    >
+                      Initialize
+                    </button>
+                  </div>
+                </form>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Add Habit Modal */}
+        <AnimatePresence>
+          {isAddingHabit && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+            >
+              <motion.div
+                initial={{ scale: 0.9, y: 20 }}
+                animate={{ scale: 1, y: 0 }}
+                className="bg-zinc-950 border border-zinc-800 p-8 rounded-2xl w-full max-w-md shadow-2xl"
+              >
+                <h3 className="text-xl font-bold mb-6 flex items-center gap-2">
+                  <Flame className="w-5 h-5 text-orange-500" />
+                  New Daily Habit
+                </h3>
+                <form onSubmit={handleAddHabit} className="space-y-6">
+                  <div className="space-y-2">
+                    <label className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest">
+                      Habit Name
+                    </label>
+                    <input
+                      autoFocus
+                      required
+                      type="text"
+                      value={newHabit.title}
+                      onChange={(e) => setNewHabit({ ...newHabit, title: e.target.value })}
+                      placeholder="e.g. 30m Deep Work"
+                      className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-blue-500 transition-colors"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <label className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest">
+                        XP Reward
+                      </label>
+                      <input
+                        required
+                        type="number"
+                        min={5}
+                        max={200}
+                        value={newHabit.xp}
+                        onChange={(e) =>
+                          setNewHabit({ ...newHabit, xp: parseInt(e.target.value, 10) || 20 })
+                        }
+                        className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-blue-500 transition-colors"
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <label className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest">
+                        Attribute
+                      </label>
+                      <select
+                        value={newHabit.attribute}
+                        onChange={(e) =>
+                          setNewHabit({
+                            ...newHabit,
+                            attribute: e.target.value as CoreAttributeKey,
+                          })
+                        }
+                        className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-blue-500 transition-colors appearance-none"
+                      >
+                        {CORE_ATTRIBUTES.map((attr) => (
+                          <option key={attr.key} value={attr.key}>
+                            {attr.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="flex gap-3 pt-4">
+                    <button
+                      type="button"
+                      onClick={() => setIsAddingHabit(false)}
+                      className="flex-1 py-3 bg-zinc-900 text-zinc-400 font-bold rounded-lg hover:bg-zinc-800 transition-all"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="flex-1 py-3 bg-blue-600 text-white font-bold rounded-lg hover:bg-blue-500 transition-all shadow-[0_0_20px_rgba(59,130,246,0.3)]"
+                    >
+                      Save Habit
+                    </button>
+                  </div>
+                </form>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {/* Footer */}
-        <footer className="border-t border-slate-800/80 py-5 px-4 sm:px-6">
-          <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
-            <span>GrindOS · StarVortexAI Profile & Progression Manager</span>
-            <div className="flex items-center gap-6">
-              <a
-                href="https://starvortexai.com"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hover:text-slate-300 transition-colors"
-              >
-                Mainframe
-              </a>
-              <a
-                href="https://passport.starvortexai.com"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hover:text-slate-300 transition-colors"
-              >
-                Passport
-              </a>
-            </div>
+        <footer className="max-w-5xl mx-auto p-8 border-t border-zinc-900 flex flex-wrap items-center justify-between gap-4">
+          <p className="text-zinc-600 text-[10px] font-mono uppercase tracking-widest">
+            GrindOS // StarVortexAI Profile & Progression Manager
+          </p>
+          <div className="flex items-center gap-6 text-[10px] font-mono uppercase tracking-widest text-zinc-600">
+            <a
+              href="https://starvortexai.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-white transition-colors"
+            >
+              Mainframe
+            </a>
+            <a
+              href="https://passport.starvortexai.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-white transition-colors"
+            >
+              Passport
+            </a>
           </div>
         </footer>
-
-        {/* XP Notification Toast */}
-        {xpBanner && (
-          <div className="fixed bottom-6 right-6 z-50 bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 shadow-xl flex items-center gap-3">
-            <CheckCircle2
-              className={`w-4 h-4 shrink-0 ${
-                xpBanner.amount >= 0 ? 'text-emerald-400' : 'text-rose-400'
-              }`}
-            />
-            <div className="text-xs">
-              <span
-                className={`font-mono font-semibold tabular-nums ${
-                  xpBanner.amount >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                }`}
-              >
-                {xpBanner.amount >= 0 ? `+${xpBanner.amount}` : xpBanner.amount} XP
-              </span>
-              <span className="text-slate-300 ml-2">{xpBanner.label}</span>
-            </div>
-          </div>
-        )}
-
-        {/* Level Up Banner */}
-        {levelUpToast && (
-          <div className="fixed bottom-20 right-6 z-50 bg-blue-950/95 border border-blue-500/60 rounded-xl px-5 py-4 shadow-xl flex items-center gap-3">
-            <Shield className="w-5 h-5 text-blue-400 shrink-0" />
-            <div>
-              <p className="text-sm font-semibold text-white">
-                Reached Level {levelUpToast.level}
-              </p>
-              <p className="text-xs text-blue-300">
-                Vortex Rank: {levelUpToast.rank}
-              </p>
-            </div>
-          </div>
-        )}
       </div>
     );
   };
@@ -1063,22 +1968,12 @@ export default function App() {
     <Routes>
       <Route path="/passport-login-success" element={<CallbackHandler />} />
       <Route path="/callback" element={<CallbackHandler />} />
-      <Route path="/" element={<MainWorkspace />} />
+      <Route path="/" element={<DashboardContent />} />
       <Route
         path="*"
         element={
-          <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center gap-4 p-6 text-center">
-            <h1 className="text-xl font-semibold text-white">Page Not Found</h1>
-            <p className="text-sm text-slate-400">
-              The requested GrindOS route does not exist.
-            </p>
-            <button
-              type="button"
-              onClick={() => navigate('/', { replace: true })}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded-lg transition-colors"
-            >
-              Return to GrindOS
-            </button>
+          <div className="min-h-screen bg-black text-white flex items-center justify-center font-mono uppercase tracking-widest text-xs">
+            404 // Route Not Found in GrindOS
           </div>
         }
       />

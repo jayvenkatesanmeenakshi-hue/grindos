@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ExternalLink, Globe, RefreshCw } from 'lucide-react';
+import { ExternalLink, Layers, RefreshCw } from 'lucide-react';
 import { CrossNodeActivity, EcosystemUserDoc } from '../types/ecosystem';
 
 interface EcosystemTabProps {
@@ -14,9 +14,9 @@ const KNOWN_NODES = [
     id: 'StarVortexAI',
     aliases: ['StarVortexAI', 'Mainframe', 'CommandDeck'],
     name: 'StarVortexAI Mainframe',
-    role: 'Central Ecosystem Hub',
+    role: 'Central Hub',
     url: 'https://starvortexai.com',
-    description: 'Unified command center displaying your cross-node activity and Vortex Rank.',
+    description: 'Command center aggregating your active nodes, XP, and Vortex Rank.',
   },
   {
     id: 'Passport',
@@ -24,7 +24,7 @@ const KNOWN_NODES = [
     name: 'Passport',
     role: 'Identity Node',
     url: 'https://passport.starvortexai.com',
-    description: 'Central single sign-on provider managing your StarVortexAI credentials.',
+    description: 'Central SSO identity provider across all StarVortexAI applications.',
   },
   {
     id: 'GrindOS',
@@ -32,7 +32,7 @@ const KNOWN_NODES = [
     name: 'GrindOS',
     role: 'Productivity & Progression Node',
     url: 'https://grindos.starvortexai.com',
-    description: 'Primary manager for XP, Levels, Vortex Rank, habits, and core attributes.',
+    description: 'Primary RPG progression manager for XP, Levels, Rank, and Attributes.',
   },
   {
     id: 'FireInk',
@@ -40,7 +40,7 @@ const KNOWN_NODES = [
     name: 'FireInk',
     role: 'Narrative Node',
     url: 'https://fireink.starvortexai.com',
-    description: 'Creative writing and story architecture workspace.',
+    description: 'Storytelling and creative writing workspace.',
   },
   {
     id: 'ExplainerX',
@@ -48,7 +48,7 @@ const KNOWN_NODES = [
     name: 'ExplainerX',
     role: 'Knowledge Node',
     url: 'https://explainerx.starvortexai.com',
-    description: 'Structured concept synthesis and deep knowledge exploration.',
+    description: 'Concept mastery and visual knowledge synthesis.',
   },
   {
     id: 'Chronos',
@@ -56,7 +56,7 @@ const KNOWN_NODES = [
     name: 'Chronos',
     role: 'Temporal Node',
     url: 'https://chronos.starvortexai.com',
-    description: 'Time tracking, scheduling, and focus timeline intelligence.',
+    description: 'Time blocks, focus sessions, and temporal productivity tracking.',
   },
 ];
 
@@ -72,15 +72,16 @@ export function EcosystemTab({
 
   return (
     <div className="space-y-8">
-      {/* Header Summary */}
-      <section className="bg-slate-900/70 border border-slate-800 rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">
+      {/* Header Bar */}
+      <section className="bg-zinc-950 border border-zinc-800 rounded-xl p-6 relative overflow-hidden flex flex-wrap items-center justify-between gap-4">
+        <div className="absolute top-0 left-0 w-full h-[1px] bg-gradient-to-r from-transparent via-zinc-700 to-transparent opacity-50" />
         <div>
-          <h2 className="text-lg font-semibold text-white flex items-center gap-2">
-            <Globe className="w-4 h-4 text-blue-400" />
+          <h2 className="text-lg font-bold tracking-tight text-white flex items-center gap-2">
+            <Layers className="w-5 h-5 text-indigo-400" />
             Neural Profile Overview
           </h2>
-          <p className="text-xs text-slate-400 mt-1">
-            Activated StarVortexAI nodes synced with your shared identity ({profile.uid}).
+          <p className="text-xs font-mono text-zinc-500 mt-1">
+            Connected StarVortexAI nodes for {profile.displayName || profile.email}
           </p>
         </div>
 
@@ -89,115 +90,132 @@ export function EcosystemTab({
             type="button"
             disabled={refreshing}
             onClick={onRefreshCrossNode}
-            className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+            className="px-4 py-2 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-bold rounded-lg transition-colors flex items-center gap-1.5 disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            {refreshing ? 'Refreshing...' : 'Refresh Node Data'}
+            {refreshing ? 'Syncing...' : 'Refresh Sync'}
           </button>
           <a
             href="https://starvortexai.com"
             target="_blank"
             rel="noopener noreferrer"
-            className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold uppercase tracking-wider rounded-lg transition-colors flex items-center gap-1.5"
           >
-            Open Mainframe
+            Mainframe Hub
             <ExternalLink className="w-3.5 h-3.5" />
           </a>
         </div>
       </section>
 
-      {/* Connected Node Activity */}
+      {/* Optional Cross-Node Telemetry */}
       <section className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-6 space-y-4">
+        <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-6 relative overflow-hidden space-y-4">
+          <div className="absolute top-0 left-0 w-full h-[1px] bg-gradient-to-r from-transparent via-zinc-700 to-transparent opacity-50" />
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-base font-semibold text-white">FireInk Activity</h3>
-              <p className="text-xs text-slate-400">Narrative Node Telemetry</p>
+              <h3 className="font-bold text-white">FireInk Node</h3>
+              <p className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">
+                Narrative Telemetry
+              </p>
             </div>
             <span
-              className={`text-xs font-medium ${
-                crossNode.fireink.available ? 'text-emerald-400' : 'text-slate-400'
+              className={`text-[10px] font-mono px-2 py-0.5 rounded border uppercase ${
+                crossNode.fireink.available
+                  ? 'text-emerald-400 border-emerald-900/50 bg-emerald-950/30'
+                  : 'text-zinc-500 border-zinc-800 bg-zinc-900'
               }`}
             >
-              {crossNode.fireink.available ? 'Synced' : 'Not activated yet'}
+              {crossNode.fireink.available ? 'Synced' : 'Not Used Yet'}
             </span>
           </div>
 
           {crossNode.fireink.available ? (
-            <div className="grid grid-cols-3 gap-4 pt-2 border-t border-slate-800/80">
+            <div className="grid grid-cols-3 gap-4 pt-3 border-t border-zinc-900">
               <div>
-                <p className="text-xs text-slate-400">Words Written</p>
-                <p className="text-lg font-bold text-white font-mono tabular-nums mt-0.5">
+                <p className="text-[10px] font-mono text-zinc-500 uppercase">Words</p>
+                <p className="text-xl font-black text-white tabular-nums mt-0.5">
                   {(crossNode.fireink.wordsWritten ?? 0).toLocaleString()}
                 </p>
               </div>
               <div>
-                <p className="text-xs text-slate-400">Stories</p>
-                <p className="text-lg font-bold text-white font-mono tabular-nums mt-0.5">
+                <p className="text-[10px] font-mono text-zinc-500 uppercase">Stories</p>
+                <p className="text-xl font-black text-white tabular-nums mt-0.5">
                   {crossNode.fireink.storiesCount ?? 0}
                 </p>
               </div>
               <div>
-                <p className="text-xs text-slate-400">Chapters</p>
-                <p className="text-lg font-bold text-white font-mono tabular-nums mt-0.5">
+                <p className="text-[10px] font-mono text-zinc-500 uppercase">Chapters</p>
+                <p className="text-xl font-black text-white tabular-nums mt-0.5">
                   {crossNode.fireink.chaptersCount ?? 0}
                 </p>
               </div>
             </div>
           ) : (
-            <p className="text-xs text-slate-400 leading-relaxed pt-2 border-t border-slate-800/80">
-              No FireInk narrative stats detected yet for this account. Launch FireInk with your Passport identity to begin syncing creative output.
+            <p className="text-xs text-zinc-500 pt-2 border-t border-zinc-900 leading-relaxed">
+              No FireInk narrative stats detected yet. Open FireInk with Passport to link your writing output.
             </p>
           )}
         </div>
 
-        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-6 space-y-4">
+        <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-6 relative overflow-hidden space-y-4">
+          <div className="absolute top-0 left-0 w-full h-[1px] bg-gradient-to-r from-transparent via-zinc-700 to-transparent opacity-50" />
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-base font-semibold text-white">Chronos Activity</h3>
-              <p className="text-xs text-slate-400">Temporal Node Telemetry</p>
+              <h3 className="font-bold text-white">Chronos Node</h3>
+              <p className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">
+                Temporal Telemetry
+              </p>
             </div>
             <span
-              className={`text-xs font-medium ${
-                crossNode.chronos.available ? 'text-emerald-400' : 'text-slate-400'
+              className={`text-[10px] font-mono px-2 py-0.5 rounded border uppercase ${
+                crossNode.chronos.available
+                  ? 'text-emerald-400 border-emerald-900/50 bg-emerald-950/30'
+                  : 'text-zinc-500 border-zinc-800 bg-zinc-900'
               }`}
             >
-              {crossNode.chronos.available ? 'Synced' : 'Not activated yet'}
+              {crossNode.chronos.available ? 'Synced' : 'Not Used Yet'}
             </span>
           </div>
 
           {crossNode.chronos.available ? (
-            <div className="grid grid-cols-3 gap-4 pt-2 border-t border-slate-800/80">
+            <div className="grid grid-cols-3 gap-4 pt-3 border-t border-zinc-900">
               <div>
-                <p className="text-xs text-slate-400">Focus Minutes</p>
-                <p className="text-lg font-bold text-white font-mono tabular-nums mt-0.5">
+                <p className="text-[10px] font-mono text-zinc-500 uppercase">Focus Min</p>
+                <p className="text-xl font-black text-white tabular-nums mt-0.5">
                   {(crossNode.chronos.focusMinutes ?? 0).toLocaleString()}
                 </p>
               </div>
               <div>
-                <p className="text-xs text-slate-400">Sessions</p>
-                <p className="text-lg font-bold text-white font-mono tabular-nums mt-0.5">
+                <p className="text-[10px] font-mono text-zinc-500 uppercase">Sessions</p>
+                <p className="text-xl font-black text-white tabular-nums mt-0.5">
                   {crossNode.chronos.sessionsCompleted ?? 0}
                 </p>
               </div>
               <div>
-                <p className="text-xs text-slate-400">Node Streak</p>
-                <p className="text-lg font-bold text-white font-mono tabular-nums mt-0.5">
+                <p className="text-[10px] font-mono text-zinc-500 uppercase">Streak</p>
+                <p className="text-xl font-black text-white tabular-nums mt-0.5">
                   {crossNode.chronos.streak ?? 0}d
                 </p>
               </div>
             </div>
           ) : (
-            <p className="text-xs text-slate-400 leading-relaxed pt-2 border-t border-slate-800/80">
-              No Chronos temporal progress detected yet for this account. Launch Chronos with your Passport identity to track focus timelines.
+            <p className="text-xs text-zinc-500 pt-2 border-t border-zinc-900 leading-relaxed">
+              No Chronos focus timeline data detected yet. Launch Chronos with Passport to track temporal sessions.
             </p>
           )}
         </div>
       </section>
 
-      {/* Directory of Ecosystem Nodes */}
-      <section className="bg-slate-900/70 border border-slate-800 rounded-xl p-6 space-y-5">
-        <h3 className="text-base font-semibold text-white">StarVortexAI Nodes</h3>
+      {/* Nodes Directory */}
+      <section className="bg-zinc-950 border border-zinc-800 rounded-xl p-6 relative overflow-hidden space-y-5">
+        <div className="absolute top-0 left-0 w-full h-[1px] bg-gradient-to-r from-transparent via-zinc-700 to-transparent opacity-50" />
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-mono uppercase tracking-widest text-zinc-500">
+            Ecosystem Nodes
+          </h3>
+          <div className="h-[1px] flex-1 ml-4 bg-zinc-800" />
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {KNOWN_NODES.map((node) => {
             const activated =
@@ -209,30 +227,34 @@ export function EcosystemTab({
             return (
               <div
                 key={node.id}
-                className="p-4 rounded-lg bg-slate-950/60 border border-slate-800 flex flex-col justify-between gap-4"
+                className="p-4 rounded-xl bg-zinc-900/30 border border-zinc-800 flex flex-col justify-between gap-4 hover:border-zinc-700 transition-colors"
               >
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-1">
-                    <span className="text-sm font-semibold text-white">{node.name}</span>
+                    <span className="font-bold text-white">{node.name}</span>
                     <span
-                      className={`text-xs font-medium ${
-                        activated ? 'text-emerald-400' : 'text-slate-400'
+                      className={`text-[10px] font-mono px-2 py-0.5 rounded border uppercase ${
+                        activated
+                          ? 'text-emerald-400 border-emerald-900/50 bg-emerald-950/30'
+                          : 'text-zinc-500 border-zinc-800 bg-zinc-900'
                       }`}
                     >
                       {activated ? 'Active' : 'Inactive'}
                     </span>
                   </div>
-                  <p className="text-xs text-blue-400 mb-2">{node.role}</p>
-                  <p className="text-xs text-slate-400 leading-relaxed">{node.description}</p>
+                  <p className="text-[10px] font-mono uppercase tracking-wider text-blue-400 mb-2">
+                    {node.role}
+                  </p>
+                  <p className="text-xs text-zinc-400 leading-relaxed">{node.description}</p>
                 </div>
 
                 <a
                   href={node.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-200 hover:text-blue-400 transition-colors"
+                  className="inline-flex items-center gap-1.5 text-xs font-mono text-zinc-300 hover:text-blue-400 transition-colors"
                 >
-                  Visit {node.name}
+                  Open {node.name}
                   <ExternalLink className="w-3.5 h-3.5" />
                 </a>
               </div>
@@ -242,16 +264,20 @@ export function EcosystemTab({
           {extraNodes.map((extra) => (
             <div
               key={extra}
-              className="p-4 rounded-lg bg-slate-950/60 border border-slate-800 flex flex-col justify-between gap-4"
+              className="p-4 rounded-xl bg-zinc-900/30 border border-zinc-800 flex flex-col justify-between gap-4"
             >
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1">
-                  <span className="text-sm font-semibold text-white">{extra}</span>
-                  <span className="text-xs font-medium text-emerald-400">Active</span>
+                  <span className="font-bold text-white">{extra}</span>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded border uppercase text-emerald-400 border-emerald-900/50 bg-emerald-950/30">
+                    Active
+                  </span>
                 </div>
-                <p className="text-xs text-blue-400 mb-2">Connected Ecosystem Node</p>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Detected via your shared StarVortexAI profile activation list.
+                <p className="text-[10px] font-mono uppercase tracking-wider text-blue-400 mb-2">
+                  Connected Node
+                </p>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  Activated in your shared StarVortexAI profile.
                 </p>
               </div>
             </div>
