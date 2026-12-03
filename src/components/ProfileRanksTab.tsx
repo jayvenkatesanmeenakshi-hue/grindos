@@ -6,6 +6,7 @@ import {
   ACHIEVEMENT_CATALOG,
   VORTEX_RANKS,
   computeNextRankProgress,
+  getSectorTierForLevel,
 } from '../services/progressionEngine';
 
 interface ProfileRanksTabProps {
@@ -33,14 +34,21 @@ export function ProfileRanksTab({
     new Set([...(profile.titles || []), profile.rank].filter(Boolean))
   );
 
-  const rankProgress = computeNextRankProgress(profile.xp, profile.rank);
+  const rankProgress = computeNextRankProgress(profile.level, profile.xp, profile.rank);
+  const currentSector = getSectorTierForLevel(profile.level);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setSaveMessage(null);
     try {
-      const res = await onSavePreferences(form);
+      const res = await onSavePreferences({
+        ...preferences,
+        bio: form.bio,
+        focusMode: form.focusMode,
+        activeTitle: form.activeTitle,
+        dailyFocusTarget: form.dailyFocusTarget,
+      });
       setSaveMessage(
         res.syncedToCloud
           ? 'Profile preferences synced.'
@@ -76,7 +84,7 @@ export function ProfileRanksTab({
             )}
             <div className="min-w-0">
               <p className="text-[10px] font-mono uppercase tracking-widest text-blue-500">
-                {profile.rank} // Level {profile.level}
+                {profile.rank} // Level {profile.level} · {currentSector.multiplier}x XP
               </p>
               <h2 className="text-lg font-bold tracking-tight text-white truncate">
                 {profile.displayName || 'Operative'}
@@ -99,6 +107,12 @@ export function ProfileRanksTab({
               </span>
             </div>
             <div className="flex items-center justify-between gap-4">
+              <span className="font-mono uppercase text-zinc-500">Active Sector</span>
+              <span className="font-mono font-bold text-blue-400">
+                {currentSector.sector} ({currentSector.multiplier}x)
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-4">
               <span className="font-mono uppercase text-zinc-500">Titles</span>
               <span className="font-mono font-bold text-white tabular-nums">
                 {unlockedTitles.length}
@@ -108,6 +122,12 @@ export function ProfileRanksTab({
               <span className="font-mono uppercase text-zinc-500">Achievements</span>
               <span className="font-mono font-bold text-emerald-400 tabular-nums">
                 {profile.achievements}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <span className="font-mono uppercase text-zinc-500">Streak Shields</span>
+              <span className="font-mono font-bold text-amber-400 tabular-nums">
+                {preferences.streakShields} / 3
               </span>
             </div>
           </div>
@@ -239,7 +259,7 @@ export function ProfileRanksTab({
           <div className="flex items-center gap-2">
             <Shield className="w-5 h-5 text-blue-500" />
             <h2 className="text-lg font-bold tracking-tight text-white">
-              Vortex Rank Progression
+              Vortex Sector Progression
             </h2>
           </div>
           {rankProgress.isSpecialRank && (
@@ -251,8 +271,14 @@ export function ProfileRanksTab({
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {VORTEX_RANKS.map((tier) => {
-            const isCurrent = profile.rank === tier.name;
-            const unlocked = profile.xp >= tier.minXp && profile.level >= tier.minLevel;
+            const isCurrent =
+              profile.rank === tier.name ||
+              (rankProgress.isSpecialRank && currentSector.name === tier.name);
+            const unlocked = profile.level >= tier.minLevel;
+            const levelRange = tier.maxLevel
+              ? `LV ${tier.minLevel}–${tier.maxLevel}`
+              : `LV ${tier.minLevel}+`;
+
             return (
               <div
                 key={tier.name}
@@ -264,14 +290,17 @@ export function ProfileRanksTab({
                       : 'bg-zinc-900/20 border-zinc-800/80 opacity-60'
                 }`}
               >
-                <div className="flex items-center justify-between mb-1.5">
+                <div className="flex items-center justify-between mb-1">
                   <span className="font-bold text-white uppercase tracking-tight">
                     {tier.name}
                   </span>
-                  <span className="text-[10px] font-mono text-zinc-400 tabular-nums">
-                    LV {tier.minLevel}+ · {tier.minXp} XP
+                  <span className="text-[10px] font-mono text-blue-400 border border-blue-500/30 bg-blue-950/30 px-2 py-0.5 rounded tabular-nums">
+                    {tier.multiplier}x XP
                   </span>
                 </div>
+                <p className="text-[10px] font-mono text-zinc-400 uppercase tracking-widest mb-2">
+                  {tier.sector} · {levelRange}
+                </p>
                 <p className="text-xs text-zinc-400 leading-relaxed">{tier.summary}</p>
                 <p
                   className={`text-[10px] font-mono uppercase tracking-widest mt-3 ${
@@ -282,7 +311,7 @@ export function ProfileRanksTab({
                         : 'text-zinc-600'
                   }`}
                 >
-                  {isCurrent ? 'Current Rank' : unlocked ? 'Unlocked' : 'Locked'}
+                  {isCurrent ? 'Current Sector' : unlocked ? 'Unlocked' : 'Locked'}
                 </p>
               </div>
             );
@@ -314,6 +343,8 @@ export function ProfileRanksTab({
               stats: profile.stats,
               appsUsed: profile.appsUsed || ['GrindOS'],
               questsCompleted: questsCompletedCount,
+              bossQuestsCompleted: preferences.bossQuestsCompleted,
+              focusCyclesCompleted: preferences.focusCyclesCompleted,
             });
             return (
               <div

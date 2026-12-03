@@ -21,15 +21,24 @@ import {
   normalizeStats,
 } from './progressionEngine';
 
-const DEFAULT_PREFS: GrindOSPreferences = {
+export const DEFAULT_PREFS: GrindOSPreferences = {
   bio: '',
   focusMode: 'Balanced',
   activeTitle: 'Novice',
   dailyFocusTarget: 2,
   lastStreakDate: null,
+  unspentAttributePoints: 0,
+  streakShields: 1,
+  starterShieldGranted: true,
+  lastRestDate: null,
+  bossQuestsCompleted: 0,
+  focusCyclesCompleted: 0,
 };
 
-function resolveContractEmail(user: FirebaseUser, existingData?: Partial<EcosystemUserDoc> | null): string {
+function resolveContractEmail(
+  user: FirebaseUser,
+  existingData?: Partial<EcosystemUserDoc> | null
+): string {
   const candidate = user.email || existingData?.email || `${user.uid}@passport.starvortexai.com`;
   return candidate.slice(0, 255);
 }
@@ -41,6 +50,8 @@ export function buildUserContractPayload(
     streak: number;
     stats: CoreStats;
     questsCompleted?: number;
+    bossQuestsCompleted?: number;
+    focusCyclesCompleted?: number;
   },
   existingData?: Partial<EcosystemUserDoc> | null
 ) {
@@ -60,6 +71,8 @@ export function buildUserContractPayload(
     stats: next.stats,
     appsUsed: mergedApps,
     questsCompleted: next.questsCompleted ?? 0,
+    bossQuestsCompleted: next.bossQuestsCompleted ?? 0,
+    focusCyclesCompleted: next.focusCyclesCompleted ?? 0,
     rank,
   });
 
@@ -91,7 +104,11 @@ export function buildUserContractPayload(
 
 export async function syncEcosystemUser(
   user: FirebaseUser,
-  questsCompleted = 0
+  counts?: {
+    questsCompleted?: number;
+    bossQuestsCompleted?: number;
+    focusCyclesCompleted?: number;
+  }
 ): Promise<EcosystemUserDoc | null> {
   if (!user) return null;
   const docRef = doc(db, 'users', user.uid);
@@ -117,7 +134,14 @@ export async function syncEcosystemUser(
 
   const payload = buildUserContractPayload(
     user,
-    { xp, streak, stats, questsCompleted },
+    {
+      xp,
+      streak,
+      stats,
+      questsCompleted: counts?.questsCompleted ?? 0,
+      bossQuestsCompleted: counts?.bossQuestsCompleted ?? 0,
+      focusCyclesCompleted: counts?.focusCyclesCompleted ?? 0,
+    },
     existingData
   );
 
@@ -137,7 +161,9 @@ export async function syncEcosystemUser(
     streak,
     stats,
     appsUsed: mergedApps,
-    questsCompleted,
+    questsCompleted: counts?.questsCompleted ?? 0,
+    bossQuestsCompleted: counts?.bossQuestsCompleted ?? 0,
+    focusCyclesCompleted: counts?.focusCyclesCompleted ?? 0,
     rank,
   });
 
@@ -165,6 +191,8 @@ export async function writeProgressionSync(
     streak: number;
     stats: CoreStats;
     questsCompleted?: number;
+    bossQuestsCompleted?: number;
+    focusCyclesCompleted?: number;
   },
   existingData?: Partial<EcosystemUserDoc> | null
 ) {
@@ -234,6 +262,29 @@ export async function fetchCrossNodeActivity(uid: string): Promise<CrossNodeActi
   return result;
 }
 
+function sanitizePrefs(prefs: Partial<GrindOSPreferences>): GrindOSPreferences {
+  const starterGranted =
+    typeof prefs.starterShieldGranted === 'boolean' ? prefs.starterShieldGranted : true;
+  const streakShields =
+    typeof prefs.streakShields === 'number' && Number.isFinite(prefs.streakShields)
+      ? Math.max(0, Math.min(3, Math.floor(prefs.streakShields)))
+      : 1;
+
+  return {
+    bio: (prefs.bio || '').slice(0, 280),
+    focusMode: prefs.focusMode || 'Balanced',
+    activeTitle: prefs.activeTitle || 'Novice',
+    dailyFocusTarget: Math.min(12, Math.max(1, Number(prefs.dailyFocusTarget) || 2)),
+    lastStreakDate: prefs.lastStreakDate || null,
+    unspentAttributePoints: Math.max(0, Math.floor(Number(prefs.unspentAttributePoints) || 0)),
+    streakShields,
+    starterShieldGranted: starterGranted,
+    lastRestDate: prefs.lastRestDate || null,
+    bossQuestsCompleted: Math.max(0, Math.floor(Number(prefs.bossQuestsCompleted) || 0)),
+    focusCyclesCompleted: Math.max(0, Math.floor(Number(prefs.focusCyclesCompleted) || 0)),
+  };
+}
+
 export async function loadPreferences(uid: string): Promise<GrindOSPreferences> {
   const localKey = `grindos_prefs_${uid}`;
   let localPrefs: Partial<GrindOSPreferences> = {};
@@ -250,27 +301,20 @@ export async function loadPreferences(uid: string): Promise<GrindOSPreferences> 
     const prefSnap = await getDoc(doc(db, 'users', uid, 'grindos', 'preferences'));
     if (prefSnap.exists()) {
       const remote = prefSnap.data() as Partial<GrindOSPreferences>;
-      const merged = { ...DEFAULT_PREFS, ...localPrefs, ...remote };
-      return merged;
+      return sanitizePrefs({ ...DEFAULT_PREFS, ...localPrefs, ...remote });
     }
   } catch {
     // Graceful fallback if subcollection rules do not cover /grindos/preferences
   }
 
-  return { ...DEFAULT_PREFS, ...localPrefs };
+  return sanitizePrefs({ ...DEFAULT_PREFS, ...localPrefs });
 }
 
 export async function savePreferences(
   uid: string,
   prefs: GrindOSPreferences
 ): Promise<{ syncedToCloud: boolean }> {
-  const sanitized: GrindOSPreferences = {
-    bio: (prefs.bio || '').slice(0, 280),
-    focusMode: prefs.focusMode || 'Balanced',
-    activeTitle: prefs.activeTitle || 'Novice',
-    dailyFocusTarget: Math.min(12, Math.max(1, Number(prefs.dailyFocusTarget) || 2)),
-    lastStreakDate: prefs.lastStreakDate || null,
-  };
+  const sanitized = sanitizePrefs(prefs);
 
   try {
     localStorage.setItem(`grindos_prefs_${uid}`, JSON.stringify(sanitized));

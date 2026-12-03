@@ -49,6 +49,7 @@ import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { auth, db } from './firebase';
 import {
+  DEFAULT_PREFS,
   fetchCrossNodeActivity,
   loadPreferences,
   savePreferences,
@@ -69,11 +70,14 @@ import {
 } from './services/grindosDataService';
 import {
   CORE_ATTRIBUTES,
-  XP_PER_LEVEL,
+  QUEST_TIERS,
+  calculateEarnedXP,
   computeLevel,
   computeLevelProgress,
   computeNextRankProgress,
+  computeStreakAdvance,
   computeVortexRank,
+  getSectorTierForLevel,
   getTodayIsoDate,
   getYesterdayIsoDate,
   mapCategoryToAttribute,
@@ -87,6 +91,7 @@ import {
   GrindOSPreferences,
   Habit,
   Quest,
+  QuestTier,
 } from './types/ecosystem';
 import { ProfileRanksTab } from './components/ProfileRanksTab';
 import { EcosystemTab } from './components/EcosystemTab';
@@ -129,12 +134,12 @@ function formatFirestoreError(
   return message;
 }
 
-const DEFAULT_PREFERENCES: GrindOSPreferences = {
-  bio: '',
-  focusMode: 'Balanced',
-  activeTitle: 'Novice',
-  dailyFocusTarget: 2,
-  lastStreakDate: null,
+const DEFAULT_PREFERENCES: GrindOSPreferences = DEFAULT_PREFS;
+
+const FOCUS_PRESETS: Record<number, { baseXp: number; label: string; attrGain: number }> = {
+  25: { baseXp: 100, label: 'Sprint', attrGain: 1 },
+  45: { baseXp: 220, label: 'Deep Focus', attrGain: 2 },
+  90: { baseXp: 350, label: 'Training Cycle', attrGain: 2 },
 };
 
 const DEFAULT_CROSS_NODE: CrossNodeActivity = {
@@ -215,21 +220,27 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [refreshingCrossNode, setRefreshingCrossNode] = useState(false);
   const [systemError, setSystemError] = useState<string | null>(null);
-  const [showLevelUp, setShowLevelUp] = useState(false);
+  const [levelUpBanner, setLevelUpBanner] = useState<{
+    level: number;
+    rank: string;
+    rankChanged: boolean;
+    pointsGained: number;
+  } | null>(null);
   const [xpFeedback, setXpFeedback] = useState<{ amount: number; id: number } | null>(null);
 
   // Quest & Habit creation modals
   const [isAddingQuest, setIsAddingQuest] = useState(false);
   const [newQuest, setNewQuest] = useState({
     title: '',
-    xp: 20,
+    xp: 75,
     category: 'custom',
     type: 'main' as 'main' | 'side',
+    tier: 'daily' as QuestTier,
   });
   const [isAddingHabit, setIsAddingHabit] = useState(false);
   const [newHabit, setNewHabit] = useState({
     title: '',
-    xp: 20,
+    xp: 50,
     attribute: 'discipline' as CoreAttributeKey,
     frequency: 'daily' as 'daily' | 'weekly',
   });
@@ -241,7 +252,13 @@ export default function App() {
   const [focusAttribute, setFocusAttribute] = useState<CoreAttributeKey>('discipline');
 
   const prevLevelRef = useRef<number | null>(null);
+  const prevRankRef = useRef<string | null>(null);
   const syncedUidRef = useRef<string | null>(null);
+  const preferencesRef = useRef<GrindOSPreferences>(DEFAULT_PREFERENCES);
+
+  useEffect(() => {
+    preferencesRef.current = preferences;
+  }, [preferences]);
 
   const handleLogin = useCallback(() => {
     const redirectUri = encodeURIComponent(`${window.location.origin}/passport-login-success`);
@@ -253,6 +270,8 @@ export default function App() {
       localStorage.removeItem('passport_session');
       syncedUidRef.current = null;
       prevLevelRef.current = null;
+      prevRankRef.current = null;
+      setLevelUpBanner(null);
       setTimerRunning(false);
       setSystemError(null);
       setProfile(null);
@@ -275,6 +294,8 @@ export default function App() {
       if (!u) {
         syncedUidRef.current = null;
         prevLevelRef.current = null;
+        prevRankRef.current = null;
+        setLevelUpBanner(null);
         setProfile(null);
         setQuests([]);
         setHabits([]);
@@ -318,7 +339,7 @@ export default function App() {
         if (snapshot.exists()) {
           const raw = snapshot.data() as Partial<EcosystemUserDoc>;
           const xp = typeof raw.xp === 'number' ? raw.xp : 0;
-          const level = typeof raw.level === 'number' ? raw.level : computeLevel(xp);
+          const level = computeLevel(xp);
           const stats = normalizeStats(raw.stats);
           const rank = computeVortexRank(xp, level, raw.rank);
           const nextProfile: EcosystemUserDoc = {
@@ -342,10 +363,19 @@ export default function App() {
           };
 
           if (prevLevelRef.current !== null && nextProfile.level > prevLevelRef.current) {
-            setShowLevelUp(true);
-            window.setTimeout(() => setShowLevelUp(false), 3000);
+            const pointsGained = nextProfile.level - prevLevelRef.current;
+            const rankChanged =
+              prevRankRef.current !== null && prevRankRef.current !== nextProfile.rank;
+            setLevelUpBanner({
+              level: nextProfile.level,
+              rank: nextProfile.rank,
+              rankChanged,
+              pointsGained,
+            });
+            window.setTimeout(() => setLevelUpBanner(null), 3600);
           }
           prevLevelRef.current = nextProfile.level;
+          prevRankRef.current = nextProfile.rank;
           setProfile(nextProfile);
           setLoading(false);
         }
@@ -405,10 +435,17 @@ export default function App() {
       source: ActivityLog['source'];
       advanceStreak?: boolean;
       questsCompletedOverride?: number;
+      bossQuestIncrement?: number;
+      focusCycleIncrement?: number;
     }) => {
       if (!user || !profile) return;
 
+      const currentPrefs = preferencesRef.current;
+      const currentLevel = computeLevel(profile.xp);
       const nextXp = Math.max(0, profile.xp + opts.xpDelta);
+      const nextLevel = computeLevel(nextXp);
+      const levelsGained = Math.max(0, nextLevel - currentLevel);
+
       const nextStats = { ...profile.stats };
       if (opts.attribute) {
         const delta = opts.attributeDelta ?? 1;
@@ -418,14 +455,52 @@ export default function App() {
       const today = getTodayIsoDate();
       const yesterday = getYesterdayIsoDate();
       let nextStreak = profile.streak;
+      let nextShields = currentPrefs.streakShields;
+      let nextLastStreakDate = currentPrefs.lastStreakDate;
+      let shieldNotice = '';
 
-      if (opts.advanceStreak && preferences.lastStreakDate !== today) {
-        if (preferences.lastStreakDate === yesterday || profile.streak === 0) {
-          nextStreak = profile.streak + 1;
-        } else {
-          nextStreak = 1;
+      if (opts.advanceStreak) {
+        const streakResult = computeStreakAdvance({
+          currentStreak: profile.streak,
+          lastStreakDate: currentPrefs.lastStreakDate,
+          streakShields: currentPrefs.streakShields,
+          lastRestDate: currentPrefs.lastRestDate,
+          today,
+          yesterday,
+        });
+        if (streakResult.streakUpdated) {
+          nextStreak = streakResult.nextStreak;
+          nextShields = streakResult.nextShields;
+          nextLastStreakDate = today;
+          if (streakResult.shieldUsed) {
+            shieldNotice = ' [Shield Used]';
+          } else if (streakResult.milestoneShieldEarned) {
+            shieldNotice = ' [+1 Streak Shield]';
+          }
         }
-        const updatedPrefs = { ...preferences, lastStreakDate: today };
+      }
+
+      const nextBossCount = currentPrefs.bossQuestsCompleted + (opts.bossQuestIncrement ?? 0);
+      const nextFocusCount = currentPrefs.focusCyclesCompleted + (opts.focusCycleIncrement ?? 0);
+      const nextUnspentPoints = currentPrefs.unspentAttributePoints + levelsGained;
+
+      const prefsChanged =
+        nextLastStreakDate !== currentPrefs.lastStreakDate ||
+        nextShields !== currentPrefs.streakShields ||
+        nextUnspentPoints !== currentPrefs.unspentAttributePoints ||
+        nextBossCount !== currentPrefs.bossQuestsCompleted ||
+        nextFocusCount !== currentPrefs.focusCyclesCompleted;
+
+      if (prefsChanged) {
+        const updatedPrefs: GrindOSPreferences = {
+          ...currentPrefs,
+          lastStreakDate: nextLastStreakDate,
+          streakShields: nextShields,
+          unspentAttributePoints: nextUnspentPoints,
+          bossQuestsCompleted: nextBossCount,
+          focusCyclesCompleted: nextFocusCount,
+        };
+        preferencesRef.current = updatedPrefs;
         setPreferences(updatedPrefs);
         savePreferences(user.uid, updatedPrefs).catch(() => {});
       }
@@ -441,12 +516,14 @@ export default function App() {
             streak: nextStreak,
             stats: nextStats,
             questsCompleted: completedCount,
+            bossQuestsCompleted: nextBossCount,
+            focusCyclesCompleted: nextFocusCount,
           },
           profile
         );
 
         await recordActivityLog(user.uid, {
-          action: opts.actionLabel,
+          action: `${opts.actionLabel}${shieldNotice}`,
           attribute: opts.attribute,
           xpGained: opts.xpDelta,
           source: opts.source,
@@ -458,7 +535,7 @@ export default function App() {
         setSystemError(formatFirestoreError(err, OperationType.WRITE, `users/${user.uid}`));
       }
     },
-    [user, profile, preferences, quests]
+    [user, profile, quests]
   );
 
   // Focus Cycle countdown effect
@@ -469,14 +546,27 @@ export default function App() {
         if (prev <= 1) {
           window.clearInterval(interval);
           setTimerRunning(false);
-          const xpAward = Math.max(15, presetMinutes);
+          const preset = FOCUS_PRESETS[presetMinutes] || {
+            baseXp: 100,
+            label: 'Focus Cycle',
+            attrGain: 1,
+          };
+          const earned = profile
+            ? calculateEarnedXP({
+                baseXp: preset.baseXp,
+                level: profile.level,
+                streak: profile.streak,
+              }).earnedXP
+            : preset.baseXp;
+
           applyProgressionDelta({
-            xpDelta: xpAward,
+            xpDelta: earned,
             attribute: focusAttribute,
-            attributeDelta: 1,
-            actionLabel: `GRINDOS: Completed ${presetMinutes}m Focus Cycle`,
+            attributeDelta: preset.attrGain,
+            actionLabel: `GRINDOS: Completed ${presetMinutes}m ${preset.label}`,
             source: 'focus',
             advanceStreak: true,
+            focusCycleIncrement: 1,
           });
           return presetMinutes * 60;
         }
@@ -484,21 +574,33 @@ export default function App() {
       });
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [timerRunning, presetMinutes, focusAttribute, applyProgressionDelta]);
+  }, [timerRunning, presetMinutes, focusAttribute, profile, applyProgressionDelta]);
 
   const handleAddQuest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !newQuest.title.trim()) return;
+    const tierConfig = QUEST_TIERS[newQuest.tier];
+    const clampedBase = Math.max(
+      tierConfig.minXp,
+      Math.min(tierConfig.maxXp, Number(newQuest.xp) || tierConfig.defaultXp)
+    );
     const attribute = mapCategoryToAttribute(newQuest.category);
     await createQuestItem(user.uid, {
       title: newQuest.title.trim(),
       type: newQuest.type,
+      tier: newQuest.tier,
       category: newQuest.category,
       attribute,
-      xpReward: Math.max(5, Math.min(500, Number(newQuest.xp) || 20)),
+      xpReward: clampedBase,
     });
     setIsAddingQuest(false);
-    setNewQuest({ title: '', xp: 20, category: 'custom', type: 'main' });
+    setNewQuest({
+      title: '',
+      xp: QUEST_TIERS.daily.defaultXp,
+      category: 'custom',
+      type: 'main',
+      tier: 'daily',
+    });
   };
 
   const handleAddHabit = async (e: React.FormEvent) => {
@@ -507,36 +609,45 @@ export default function App() {
     await createHabitItem(user.uid, {
       title: newHabit.title.trim(),
       attribute: newHabit.attribute,
-      xpReward: Math.max(5, Math.min(200, Number(newHabit.xp) || 20)),
+      xpReward: Math.max(25, Math.min(150, Number(newHabit.xp) || 50)),
       frequency: newHabit.frequency,
     });
     setIsAddingHabit(false);
-    setNewHabit({ title: '', xp: 20, attribute: 'discipline', frequency: 'daily' });
+    setNewHabit({ title: '', xp: 50, attribute: 'discipline', frequency: 'daily' });
   };
 
   const toggleQuest = async (quest: Quest, bonus = false) => {
     if (!user || !profile || quest.completed) return;
-    const finalAmount = bonus ? quest.xpReward + 20 : quest.xpReward;
+    const tierConfig = QUEST_TIERS[quest.tier || 'daily'];
+    const otherDailies = quests.filter((q) => q.type === 'main' && q.id !== quest.id);
+    const allMainDone =
+      quest.type === 'main' && otherDailies.length > 0 && otherDailies.every((q) => q.completed);
+
+    const baseAmount =
+      quest.xpReward + (bonus ? 25 : 0) + (allMainDone ? 50 : 0);
+    const { earnedXP } = calculateEarnedXP({
+      baseXp: baseAmount,
+      level: profile.level,
+      streak: profile.streak,
+    });
+
     const action = bonus
       ? `GRINDOS: ${quest.title} (Discipline Bonus)`
       : `GRINDOS: ${quest.title}`;
 
     await setQuestCompletedState(user.uid, quest.id, true);
 
-    const otherDailies = quests.filter((q) => q.type === 'main' && q.id !== quest.id);
-    const allMainDone =
-      quest.type === 'main' && otherDailies.length > 0 && otherDailies.every((q) => q.completed);
-    const totalXp = allMainDone ? finalAmount + 50 : finalAmount;
-
     const completedCount = quests.filter((q) => q.completed).length + 1;
     await applyProgressionDelta({
-      xpDelta: totalXp,
+      xpDelta: earnedXP,
       attribute: quest.attribute || mapCategoryToAttribute(quest.category),
-      attributeDelta: bonus ? 2 : 1,
-      actionLabel: allMainDone ? `${action} + Daily Bonus` : action,
+      attributeDelta: tierConfig.attributeGain + (bonus ? 1 : 0),
+      actionLabel: allMainDone ? `${action} + Daily Sweep` : action,
       source: 'quest',
       advanceStreak: true,
       questsCompletedOverride: completedCount,
+      bossQuestIncrement: quest.tier === 'boss' ? 1 : 0,
+      focusCycleIncrement: quest.tier === 'focus' ? 1 : 0,
     });
   };
 
@@ -551,15 +662,21 @@ export default function App() {
   };
 
   const handleCheckInHabit = async (habit: Habit) => {
-    if (!user) return;
+    if (!user || !profile) return;
     const today = getTodayIsoDate();
     if (habit.lastCompletedDate === today) return;
     const yesterday = getYesterdayIsoDate();
     const nextHabitStreak = habit.lastCompletedDate === yesterday ? habit.streak + 1 : 1;
 
+    const { earnedXP } = calculateEarnedXP({
+      baseXp: habit.xpReward,
+      level: profile.level,
+      streak: profile.streak,
+    });
+
     await updateHabitCompletion(user.uid, habit.id, nextHabitStreak, today);
     await applyProgressionDelta({
-      xpDelta: habit.xpReward,
+      xpDelta: earnedXP,
       attribute: habit.attribute,
       attributeDelta: 1,
       actionLabel: `GRINDOS: Habit — ${habit.title}`,
@@ -574,16 +691,89 @@ export default function App() {
   };
 
   const handleLogFocusNow = async () => {
+    if (!profile) return;
     setTimerRunning(false);
     setSecondsLeft(presetMinutes * 60);
-    const xpAward = Math.max(15, presetMinutes);
+    const preset = FOCUS_PRESETS[presetMinutes] || {
+      baseXp: 100,
+      label: 'Focus Cycle',
+      attrGain: 1,
+    };
+    const { earnedXP } = calculateEarnedXP({
+      baseXp: preset.baseXp,
+      level: profile.level,
+      streak: profile.streak,
+    });
     await applyProgressionDelta({
-      xpDelta: xpAward,
+      xpDelta: earnedXP,
       attribute: focusAttribute,
-      attributeDelta: 1,
-      actionLabel: `GRINDOS: ${presetMinutes}m Focus Cycle`,
+      attributeDelta: preset.attrGain,
+      actionLabel: `GRINDOS: ${presetMinutes}m ${preset.label}`,
       source: 'focus',
       advanceStreak: true,
+      focusCycleIncrement: 1,
+    });
+  };
+
+  const handleAllocateAttributePoint = async (attrKey: CoreAttributeKey, attrLabel: string) => {
+    if (!user || !profile) return;
+    const currentPrefs = preferencesRef.current;
+    if (currentPrefs.unspentAttributePoints <= 0) return;
+
+    const nextStats = {
+      ...profile.stats,
+      [attrKey]: (profile.stats[attrKey] || 0) + 1,
+    };
+    const updatedPrefs: GrindOSPreferences = {
+      ...currentPrefs,
+      unspentAttributePoints: currentPrefs.unspentAttributePoints - 1,
+    };
+    preferencesRef.current = updatedPrefs;
+    setPreferences(updatedPrefs);
+
+    try {
+      await writeProgressionSync(
+        user,
+        {
+          xp: profile.xp,
+          streak: profile.streak,
+          stats: nextStats,
+          questsCompleted: quests.filter((q) => q.completed).length,
+          bossQuestsCompleted: updatedPrefs.bossQuestsCompleted,
+          focusCyclesCompleted: updatedPrefs.focusCyclesCompleted,
+        },
+        profile
+      );
+      await savePreferences(user.uid, updatedPrefs);
+      await recordActivityLog(user.uid, {
+        action: `GRINDOS: Allocated +1 Bonus Point to ${attrLabel}`,
+        attribute: attrKey,
+        xpGained: 0,
+        source: 'ecosystem',
+      });
+    } catch (err) {
+      setSystemError(formatFirestoreError(err, OperationType.WRITE, `users/${user.uid}`));
+    }
+  };
+
+  const handleActivateRestDay = async () => {
+    if (!user || !profile) return;
+    const today = getTodayIsoDate();
+    const currentPrefs = preferencesRef.current;
+    if (currentPrefs.lastRestDate === today || currentPrefs.streakShields <= 0) return;
+
+    const updatedPrefs: GrindOSPreferences = {
+      ...currentPrefs,
+      streakShields: currentPrefs.streakShields - 1,
+      lastRestDate: today,
+    };
+    preferencesRef.current = updatedPrefs;
+    setPreferences(updatedPrefs);
+    await savePreferences(user.uid, updatedPrefs);
+    await recordActivityLog(user.uid, {
+      action: 'GRINDOS: Activated Streak Shield (Rest Day Protected)',
+      xpGained: 0,
+      source: 'ecosystem',
     });
   };
 
@@ -599,6 +789,7 @@ export default function App() {
   };
 
   const handleSavePreferences = async (next: GrindOSPreferences) => {
+    preferencesRef.current = next;
     setPreferences(next);
     if (!user) return { syncedToCloud: false };
     return savePreferences(user.uid, next);
@@ -768,6 +959,7 @@ export default function App() {
     const radarData = useMemo(() => {
       if (!profile) return [];
       return CORE_ATTRIBUTES.map((attr) => ({
+        key: attr.key,
         subject: attr.label,
         A: Math.min(100, profile.stats[attr.key] || 0),
         raw: profile.stats[attr.key] || 0,
@@ -780,10 +972,22 @@ export default function App() {
       [profile?.xp]
     );
 
-    const rankProgress = useMemo(
-      () => computeNextRankProgress(profile?.xp || 0, profile?.rank || 'Novice'),
-      [profile?.xp, profile?.rank]
+    const currentSector = useMemo(
+      () => getSectorTierForLevel(profile?.level || 1),
+      [profile?.level]
     );
+
+    const rankProgress = useMemo(
+      () =>
+        computeNextRankProgress(
+          profile?.level || 1,
+          profile?.xp || 0,
+          profile?.rank || 'Novice'
+        ),
+      [profile?.level, profile?.xp, profile?.rank]
+    );
+
+    const streakBonusPercent = Math.min(50, (profile?.streak || 0) * 5);
 
     const xpToday = useMemo(() => {
       const todayStr = new Date().toDateString();
@@ -976,7 +1180,7 @@ export default function App() {
                   {
                     icon: <Shield className="w-8 h-8 text-emerald-500" />,
                     title: 'Vortex Rank Ladder',
-                    desc: 'Climb from Novice to Visionary while keeping unlocked titles and special ranks synced across StarVortexAI.',
+                    desc: 'Climb from Novice (1.0x) to Sovereign (3.0x) while keeping unlocked titles synced across StarVortexAI.',
                   },
                   {
                     icon: <Layers className="w-8 h-8 text-indigo-500" />,
@@ -1185,44 +1389,75 @@ export default function App() {
               {/* Level & XP Section */}
               <section className="grid grid-cols-1 md:grid-cols-3 gap-6">
                 <Card className="md:col-span-2 flex flex-col justify-center space-y-5">
-                  <div className="flex items-end justify-between">
+                  <div className="flex flex-wrap items-end justify-between gap-4">
                     <div>
                       <h2 className="text-xs font-mono text-zinc-500 uppercase tracking-widest mb-1">
                         Current Level
                       </h2>
-                      <div className="flex items-baseline gap-3">
+                      <div className="flex flex-wrap items-baseline gap-3">
                         <span className="text-7xl font-black tracking-tighter text-white tabular-nums">
                           {profile.level}
                         </span>
                         <span className="text-blue-500 font-mono text-sm uppercase tracking-widest">
                           {profile.rank}
                         </span>
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded border border-blue-500/30 bg-blue-950/30 text-blue-300 uppercase">
+                          {currentSector.sector} · {currentSector.multiplier}x XP
+                        </span>
                       </div>
                     </div>
-                    <div className="text-right">
-                      <div className="flex items-center justify-end gap-2 text-orange-500 mb-1">
+                    <div className="text-right space-y-1">
+                      <div className="flex items-center justify-end gap-2 text-orange-500">
                         <Flame className="w-4 h-4 fill-orange-500/20" />
                         <span className="font-bold tabular-nums">{profile.streak} Day Streak</span>
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-orange-950/40 border border-orange-900/50 text-orange-300 tabular-nums">
+                          +{streakBonusPercent}% XP
+                        </span>
                       </div>
-                      <div className="text-xs font-mono text-zinc-500 uppercase tabular-nums">
-                        {levelProgress.xpInLevel} / {XP_PER_LEVEL} XP · {profile.xp.toLocaleString()} Total
+                      <div className="text-xs font-mono text-zinc-400 uppercase tabular-nums">
+                        {levelProgress.xpInLevel.toLocaleString()} /{' '}
+                        {levelProgress.xpForNextLevel.toLocaleString()} XP ·{' '}
+                        {levelProgress.xpRemaining.toLocaleString()} to LV {profile.level + 1}
                       </div>
                     </div>
                   </div>
 
                   <ProgressBar progress={levelProgress.percent} />
 
-                  <div className="pt-1 flex items-center justify-between text-[11px] font-mono text-zinc-500">
+                  <div className="pt-1 flex flex-wrap items-center justify-between gap-3 text-[11px] font-mono text-zinc-500">
                     <span>
                       {rankProgress.isSpecialRank
                         ? `Special Rank: ${rankProgress.currentRank}`
                         : rankProgress.nextRank
-                          ? `Next Rank: ${rankProgress.nextRank.name}`
-                          : 'Max Standard Rank Reached'}
+                          ? `Next Rank: ${rankProgress.nextRank.name} (${rankProgress.nextRank.multiplier}x) at LV ${rankProgress.nextRank.minLevel}`
+                          : 'Max Awakening Reached (3.0x XP)'}
                     </span>
-                    <span className="tabular-nums">
-                      {rankProgress.nextRank ? `${rankProgress.xpToNext} XP to go` : '100%'}
-                    </span>
+
+                    <div className="flex items-center gap-2">
+                      <span className="text-amber-400 tabular-nums">
+                        Shields: {preferences.streakShields}/3
+                      </span>
+                      {preferences.lastRestDate === today ? (
+                        <span className="px-2 py-0.5 rounded bg-emerald-950/40 border border-emerald-900/50 text-emerald-400 text-[10px]">
+                          Rest Protected Today
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={preferences.streakShields <= 0}
+                          onClick={handleActivateRestDay}
+                          className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 hover:border-amber-500/50 hover:text-amber-300 disabled:opacity-40 transition-colors text-[10px]"
+                          title="Use 1 Streak Shield to protect today without losing your streak"
+                        >
+                          Use Rest Shield
+                        </button>
+                      )}
+                      <span className="tabular-nums text-zinc-400">
+                        {rankProgress.nextRank
+                          ? `${rankProgress.xpToNext.toLocaleString()} XP to Sector`
+                          : `${profile.xp.toLocaleString()} Total XP`}
+                      </span>
+                    </div>
                   </div>
                 </Card>
 
@@ -1342,10 +1577,30 @@ export default function App() {
                                 >
                                   {quest.title}
                                 </h4>
-                                <div className="flex items-center gap-2 mt-1">
-                                  <XPBadge amount={quest.xpReward} />
+                                <div className="flex flex-wrap items-center gap-2 mt-1">
+                                  <XPBadge
+                                    amount={
+                                      calculateEarnedXP({
+                                        baseXp: quest.xpReward,
+                                        level: profile.level,
+                                        streak: profile.streak,
+                                      }).earnedXP
+                                    }
+                                  />
+                                  <span
+                                    className={cn(
+                                      'text-[10px] font-mono px-1.5 py-0.5 rounded border uppercase',
+                                      quest.tier === 'boss'
+                                        ? 'text-amber-400 border-amber-500/40 bg-amber-950/30'
+                                        : quest.tier === 'focus'
+                                          ? 'text-purple-400 border-purple-500/40 bg-purple-950/30'
+                                          : 'text-blue-400 border-blue-500/30 bg-blue-950/20'
+                                    )}
+                                  >
+                                    {QUEST_TIERS[quest.tier || 'daily'].shortLabel}
+                                  </span>
                                   <span className="text-[10px] font-mono text-zinc-500 uppercase">
-                                    {quest.type} · {quest.attribute}
+                                    {quest.xpReward} base · {quest.attribute}
                                   </span>
                                 </div>
                               </div>
@@ -1365,7 +1620,7 @@ export default function App() {
                                   type="button"
                                   onClick={() => toggleQuest(quest, true)}
                                   className="p-2 bg-orange-500/10 text-orange-500 border border-orange-500/20 rounded-lg hover:bg-orange-500 hover:text-white transition-all text-xs font-bold"
-                                  title="Discipline Bonus (+20 XP)"
+                                  title="Discipline Bonus (+25 Base XP)"
                                 >
                                   <Flame className="w-4 h-4" />
                                 </button>
@@ -1408,7 +1663,7 @@ export default function App() {
                         className="w-full py-4 border-2 border-dashed border-zinc-800 rounded-xl text-zinc-500 hover:text-zinc-300 hover:border-zinc-600 transition-all flex items-center justify-center gap-2 group"
                       >
                         <Plus className="w-5 h-5 group-hover:rotate-90 transition-transform" />
-                        <span className="text-sm font-medium">Add Side Quest</span>
+                        <span className="text-sm font-medium">Add Quest</span>
                       </button>
                     </div>
                   </div>
@@ -1441,7 +1696,15 @@ export default function App() {
                             <div className="min-w-0">
                               <h4 className="font-medium text-white truncate">{habit.title}</h4>
                               <div className="flex items-center gap-2 mt-1">
-                                <XPBadge amount={habit.xpReward} />
+                                <XPBadge
+                                  amount={
+                                    calculateEarnedXP({
+                                      baseXp: habit.xpReward,
+                                      level: profile.level,
+                                      streak: profile.streak,
+                                    }).earnedXP
+                                  }
+                                />
                                 <span className="text-[10px] font-mono text-zinc-500 uppercase tabular-nums">
                                   {habit.attribute} · {habit.streak}d streak
                                 </span>
@@ -1498,13 +1761,22 @@ export default function App() {
                             {mm}:{ss}
                           </div>
                           <p className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest mt-0.5">
-                            +{Math.max(15, presetMinutes)} XP · {focusAttribute}
+                            +
+                            {
+                              calculateEarnedXP({
+                                baseXp: (FOCUS_PRESETS[presetMinutes] || { baseXp: 100 }).baseXp,
+                                level: profile.level,
+                                streak: profile.streak,
+                              }).earnedXP
+                            }{' '}
+                            XP ({(FOCUS_PRESETS[presetMinutes] || { label: 'Focus' }).label}) ·{' '}
+                            {focusAttribute}
                           </p>
                         </div>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
-                        {[15, 25, 45].map((mins) => (
+                        {[25, 45, 90].map((mins) => (
                           <button
                             key={mins}
                             type="button"
@@ -1569,6 +1841,16 @@ export default function App() {
                 {/* Right Column: Attributes, Activity Log, Penalties */}
                 <div className="space-y-8">
                   <Card title="Attributes">
+                    {preferences.unspentAttributePoints > 0 && (
+                      <div className="mb-4 px-3 py-2 rounded-lg bg-blue-950/30 border border-blue-500/40 flex items-center justify-between">
+                        <span className="text-[11px] font-mono text-blue-300 uppercase tracking-wider">
+                          Level-Up Points Available
+                        </span>
+                        <span className="text-xs font-mono font-bold text-white px-2 py-0.5 rounded bg-blue-600 tabular-nums">
+                          +{preferences.unspentAttributePoints}
+                        </span>
+                      </div>
+                    )}
                     <div className="h-64 w-full">
                       <ResponsiveContainer width="100%" height="100%">
                         <RadarChart cx="50%" cy="50%" outerRadius="80%" data={radarData}>
@@ -1589,9 +1871,23 @@ export default function App() {
                     </div>
                     <div className="space-y-3 mt-4">
                       {radarData.map((stat) => (
-                        <div key={stat.subject} className="flex items-center justify-between text-xs">
+                        <div key={stat.subject} className="flex items-center justify-between text-xs gap-2">
                           <span className="text-zinc-500 font-mono uppercase">{stat.subject}</span>
-                          <span className="font-bold text-white tabular-nums">{stat.raw}</span>
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-white tabular-nums">{stat.raw}</span>
+                            {preferences.unspentAttributePoints > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleAllocateAttributePoint(stat.key, stat.subject)
+                                }
+                                className="px-2 py-0.5 bg-blue-600 hover:bg-blue-500 text-white text-[10px] font-mono font-bold rounded transition-colors"
+                                title={`Allocate +1 Bonus Point to ${stat.subject}`}
+                              >
+                                +1
+                              </button>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1673,30 +1969,36 @@ export default function App() {
           )}
         </main>
 
-        {/* Level Up Overlay */}
+        {/* Level Up / Rank Up Overlay */}
         <AnimatePresence>
-          {showLevelUp && (
+          {levelUpBanner && (
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-xl"
+              onClick={() => setLevelUpBanner(null)}
+              className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-xl cursor-pointer p-6"
             >
               <motion.div
                 initial={{ scale: 0.5, y: 20 }}
                 animate={{ scale: 1, y: 0 }}
-                className="text-center"
+                className="text-center space-y-3"
               >
                 <motion.div
                   animate={{ scale: [1, 1.2, 1], rotate: [0, 10, -10, 0] }}
                   transition={{ duration: 0.5, repeat: 2 }}
-                  className="inline-block p-6 bg-blue-500 rounded-full shadow-[0_0_50px_rgba(59,130,246,0.5)] mb-6"
+                  className="inline-block p-6 bg-blue-500 rounded-full shadow-[0_0_50px_rgba(59,130,246,0.5)] mb-4"
                 >
                   <TrendingUp className="w-16 h-16 text-white" />
                 </motion.div>
-                <h2 className="text-6xl font-black tracking-tighter text-white mb-2">LEVEL UP!</h2>
-                <p className="text-blue-400 font-mono uppercase tracking-[0.3em] text-xl">
-                  Reached Level {profile.level} · {profile.rank}
+                <h2 className="text-6xl font-black tracking-tighter text-white">
+                  {levelUpBanner.rankChanged ? 'RANK UP!' : 'LEVEL UP!'}
+                </h2>
+                <p className="text-blue-400 font-mono uppercase tracking-[0.25em] text-xl">
+                  Level {levelUpBanner.level} · {levelUpBanner.rank}
+                </p>
+                <p className="text-emerald-400 font-mono text-xs uppercase tracking-widest">
+                  +{levelUpBanner.pointsGained} Attribute Point Ready to Allocate
                 </p>
               </motion.div>
             </motion.div>
@@ -1737,9 +2039,49 @@ export default function App() {
               >
                 <h3 className="text-xl font-bold mb-6 flex items-center gap-2">
                   <Plus className="w-5 h-5 text-blue-500" />
-                  New Side Quest
+                  New Quest
                 </h3>
-                <form onSubmit={handleAddQuest} className="space-y-6">
+                <form onSubmit={handleAddQuest} className="space-y-5">
+                  <div className="space-y-2">
+                    <label className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest">
+                      Quest Tier
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(['daily', 'focus', 'boss'] as QuestTier[]).map((tierKey) => {
+                        const cfg = QUEST_TIERS[tierKey];
+                        return (
+                          <button
+                            key={tierKey}
+                            type="button"
+                            onClick={() =>
+                              setNewQuest({
+                                ...newQuest,
+                                tier: tierKey,
+                                xp: cfg.defaultXp,
+                                type: tierKey === 'boss' ? 'main' : newQuest.type,
+                              })
+                            }
+                            className={cn(
+                              'py-2 px-2 rounded-lg text-[11px] font-mono font-bold border transition-all uppercase',
+                              newQuest.tier === tierKey
+                                ? tierKey === 'boss'
+                                  ? 'bg-amber-600 border-amber-500 text-white'
+                                  : tierKey === 'focus'
+                                    ? 'bg-purple-600 border-purple-500 text-white'
+                                    : 'bg-blue-600 border-blue-500 text-white'
+                                : 'bg-zinc-900 border-zinc-800 text-zinc-500'
+                            )}
+                          >
+                            {cfg.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[10px] font-mono text-zinc-500">
+                      {QUEST_TIERS[newQuest.tier].description}
+                    </p>
+                  </div>
+
                   <div className="space-y-2">
                     <label className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest">
                       Quest Title
@@ -1750,23 +2092,28 @@ export default function App() {
                       type="text"
                       value={newQuest.title}
                       onChange={(e) => setNewQuest({ ...newQuest, title: e.target.value })}
-                      placeholder="e.g. Finish Chapter 4"
+                      placeholder="e.g. Finish Chapter 4 or Ship Feature"
                       className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-blue-500 transition-colors"
                     />
                   </div>
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
                       <label className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest">
-                        XP Reward
+                        Base XP ({QUEST_TIERS[newQuest.tier].minXp}–{QUEST_TIERS[newQuest.tier].maxXp})
                       </label>
                       <input
                         required
                         type="number"
-                        min={5}
-                        max={500}
+                        min={QUEST_TIERS[newQuest.tier].minXp}
+                        max={QUEST_TIERS[newQuest.tier].maxXp}
                         value={newQuest.xp}
                         onChange={(e) =>
-                          setNewQuest({ ...newQuest, xp: parseInt(e.target.value, 10) || 20 })
+                          setNewQuest({
+                            ...newQuest,
+                            xp:
+                              parseInt(e.target.value, 10) ||
+                              QUEST_TIERS[newQuest.tier].defaultXp,
+                          })
                         }
                         className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-blue-500 transition-colors"
                       />
@@ -1791,9 +2138,26 @@ export default function App() {
                       </select>
                     </div>
                   </div>
+                  <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-zinc-900/70 border border-zinc-800 text-[11px] font-mono">
+                    <span className="text-zinc-400">Multiplied Yield</span>
+                    <span className="text-emerald-400 font-bold tabular-nums">
+                      +
+                      {
+                        calculateEarnedXP({
+                          baseXp: Math.max(
+                            QUEST_TIERS[newQuest.tier].minXp,
+                            Math.min(QUEST_TIERS[newQuest.tier].maxXp, Number(newQuest.xp) || 75)
+                          ),
+                          level: profile.level,
+                          streak: profile.streak,
+                        }).earnedXP
+                      }{' '}
+                      XP
+                    </span>
+                  </div>
                   <div className="space-y-2">
                     <label className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest">
-                      Quest Type
+                      Quest Slot
                     </label>
                     <div className="grid grid-cols-2 gap-2">
                       <button
@@ -1822,7 +2186,7 @@ export default function App() {
                       </button>
                     </div>
                   </div>
-                  <div className="flex gap-3 pt-4">
+                  <div className="flex gap-3 pt-2">
                     <button
                       type="button"
                       onClick={() => setIsAddingQuest(false)}
@@ -1879,16 +2243,16 @@ export default function App() {
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
                       <label className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest">
-                        XP Reward
+                        Base XP (25–150)
                       </label>
                       <input
                         required
                         type="number"
-                        min={5}
-                        max={200}
+                        min={25}
+                        max={150}
                         value={newHabit.xp}
                         onChange={(e) =>
-                          setNewHabit({ ...newHabit, xp: parseInt(e.target.value, 10) || 20 })
+                          setNewHabit({ ...newHabit, xp: parseInt(e.target.value, 10) || 50 })
                         }
                         className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-blue-500 transition-colors"
                       />

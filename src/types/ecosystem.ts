@@ -13,6 +13,8 @@ export interface CoreStats {
   discipline: number;
 }
 
+export type QuestTier = 'daily' | 'focus' | 'boss';
+
 export interface EcosystemUserDoc {
   uid: string;
   email: string;
@@ -34,9 +36,10 @@ export interface Quest {
   id: string;
   title: string;
   type: 'main' | 'side';
+  tier: QuestTier;
   category: string;
   attribute: CoreAttributeKey;
-  xpReward: number;
+  xpReward: number; // base XP for the quest tier
   completed: boolean;
   completedAt: unknown;
   createdAt: unknown;
@@ -68,12 +71,21 @@ export interface GrindOSPreferences {
   activeTitle: string;
   dailyFocusTarget: number;
   lastStreakDate: string | null;
+  unspentAttributePoints: number;
+  streakShields: number;
+  starterShieldGranted: boolean;
+  lastRestDate: string | null;
+  bossQuestsCompleted: number;
+  focusCyclesCompleted: number;
 }
 
 export interface VortexRankTier {
   name: string;
-  minXp: number;
+  sector: string;
   minLevel: number;
+  maxLevel: number | null;
+  multiplier: number;
+  rewardTitle: string;
   summary: string;
 }
 
@@ -89,6 +101,8 @@ export interface AchievementDef {
     stats: CoreStats;
     appsUsed: string[];
     questsCompleted: number;
+    bossQuestsCompleted: number;
+    focusCyclesCompleted: number;
   }) => boolean;
 }
 

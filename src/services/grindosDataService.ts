@@ -11,7 +11,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { db } from '../firebase';
-import { ActivityLog, CoreAttributeKey, Habit, Quest } from '../types/ecosystem';
+import { ActivityLog, CoreAttributeKey, Habit, Quest, QuestTier } from '../types/ecosystem';
 import { mapCategoryToAttribute } from './progressionEngine';
 
 function readLocalList<T>(key: string): T[] {
@@ -33,6 +33,15 @@ function writeLocalList<T>(key: string, items: T[]) {
   }
 }
 
+function resolveQuestTier(rawTier: unknown, xpReward: number): QuestTier {
+  if (rawTier === 'daily' || rawTier === 'focus' || rawTier === 'boss') {
+    return rawTier;
+  }
+  if (xpReward >= 1000) return 'boss';
+  if (xpReward >= 200) return 'focus';
+  return 'daily';
+}
+
 export function subscribeQuests(
   uid: string,
   onData: (quests: Quest[], usingLocalFallback: boolean) => void
@@ -46,13 +55,15 @@ export function subscribeQuests(
       const list = snapshot.docs.map((d) => {
         const data = d.data();
         const category = typeof data.category === 'string' ? data.category : 'custom';
+        const xpReward = typeof data.xpReward === 'number' ? data.xpReward : 75;
         return {
           id: d.id,
           title: String(data.title || 'Untitled Quest'),
           type: data.type === 'side' ? 'side' : 'main',
+          tier: resolveQuestTier(data.tier, xpReward),
           category,
           attribute: (data.attribute as CoreAttributeKey) || mapCategoryToAttribute(category),
-          xpReward: typeof data.xpReward === 'number' ? data.xpReward : 20,
+          xpReward,
           completed: Boolean(data.completed),
           completedAt: data.completedAt || null,
           createdAt: data.createdAt || null,
@@ -62,7 +73,11 @@ export function subscribeQuests(
       onData(list, false);
     },
     () => {
-      onData(readLocalList<Quest>(localKey), true);
+      const localList = readLocalList<Quest>(localKey).map((q) => ({
+        ...q,
+        tier: resolveQuestTier(q.tier, q.xpReward),
+      }));
+      onData(localList, true);
     }
   );
 
@@ -74,6 +89,7 @@ export async function createQuestItem(
   input: {
     title: string;
     type: 'main' | 'side';
+    tier: QuestTier;
     category: string;
     attribute: CoreAttributeKey;
     xpReward: number;
@@ -84,6 +100,7 @@ export async function createQuestItem(
     const ref = await addDoc(collection(db, 'users', uid, 'quests'), {
       title: input.title.trim(),
       type: input.type,
+      tier: input.tier,
       category: input.category,
       attribute: input.attribute,
       xpReward: input.xpReward,
@@ -104,6 +121,7 @@ export async function createQuestItem(
       id: `local_q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       title: input.title.trim(),
       type: input.type,
+      tier: input.tier,
       category: input.category,
       attribute: input.attribute,
       xpReward: input.xpReward,
@@ -166,7 +184,7 @@ export function subscribeHabits(
           id: d.id,
           title: String(data.title || 'Daily Habit'),
           attribute: (data.attribute as CoreAttributeKey) || 'discipline',
-          xpReward: typeof data.xpReward === 'number' ? data.xpReward : 15,
+          xpReward: typeof data.xpReward === 'number' ? data.xpReward : 50,
           frequency: data.frequency === 'weekly' ? 'weekly' : 'daily',
           streak: typeof data.streak === 'number' ? data.streak : 0,
           lastCompletedDate:
