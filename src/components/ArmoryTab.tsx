@@ -22,11 +22,17 @@ import { VIP_EXCLUSIVE_TITLES } from '../services/progressionEngine';
 export type F2PCreditItemId =
   | 'boost_30m'
   | 'boost_1h'
+  | 'boost_6h'
   | 'credit_boost_1h'
+  | 'credit_boost_6h'
   | 'streak_shield'
   | 'skip_token_1'
   | 'attr_tome_3'
   | 'xp_catalyst_450'
+  | 'xp_core_1500'
+  | 'omnistat_relic'
+  | 'grandmaster_cache'
+  | 'sovereign_ascension'
   | 'mystery_crate'
   | 'respec_token';
 
@@ -40,8 +46,8 @@ interface ArmoryTabProps {
   profile: EcosystemUserDoc;
   preferences: GrindOSPreferences;
   onBuyCreditItem: (itemId: F2PCreditItemId) => Promise<{ ok: boolean; message: string }>;
-  onTogglePass: (passKey: keyof PassFlags) => Promise<void>;
-  onBuyBundle: (bundleId: P2WBundleId) => Promise<string>;
+  onBuyPassWithStars: (passKey: keyof PassFlags, cost: number) => Promise<{ ok: boolean; message: string }>;
+  onBuyBundleWithStars: (bundleId: P2WBundleId, cost: number) => Promise<{ ok: boolean; message: string }>;
   onUpdateVipAura: (aura: GrindOSPreferences['vipAura']) => Promise<void>;
   onClaimVipTitle: (title: string) => Promise<void>;
 }
@@ -50,8 +56,8 @@ export function ArmoryTab({
   profile,
   preferences,
   onBuyCreditItem,
-  onTogglePass,
-  onBuyBundle,
+  onBuyPassWithStars,
+  onBuyBundleWithStars,
   onUpdateVipAura,
   onClaimVipTitle,
 }: ArmoryTabProps) {
@@ -84,9 +90,14 @@ export function ArmoryTab({
     setNotice(res.message);
   };
 
-  const handleBundleClaim = async (bundleId: P2WBundleId) => {
-    const msg = await onBuyBundle(bundleId);
-    setNotice(msg);
+  const handlePassPurchase = async (passKey: keyof PassFlags, cost: number) => {
+    const res = await onBuyPassWithStars(passKey, cost);
+    setNotice(res.message);
+  };
+
+  const handleBundlePurchase = async (bundleId: P2WBundleId, cost: number) => {
+    const res = await onBuyBundleWithStars(bundleId, cost);
+    setNotice(res.message);
   };
 
   const F2P_ITEMS: {
@@ -96,6 +107,7 @@ export function ArmoryTab({
     category: string;
     desc: string;
     icon: React.ReactNode;
+    highTier?: boolean;
   }[] = [
     {
       id: 'boost_30m',
@@ -106,12 +118,12 @@ export function ArmoryTab({
       icon: <Zap className="w-5 h-5 text-blue-400" />,
     },
     {
-      id: 'boost_1h',
-      name: '2x XP Overdrive (1h)',
-      cost: 220,
-      category: 'XP Boost',
-      desc: 'Full hour of 2x XP acceleration for deep work marathons or boss clears.',
-      icon: <Flame className="w-5 h-5 text-orange-400" />,
+      id: 'streak_shield',
+      name: 'Streak Shield (+1)',
+      cost: 150,
+      category: 'Defense',
+      desc: 'Protects your active daily streak across missed exam or recovery days (max 3).',
+      icon: <Shield className="w-5 h-5 text-amber-400" />,
     },
     {
       id: 'credit_boost_1h',
@@ -122,12 +134,12 @@ export function ArmoryTab({
       icon: <Coins className="w-5 h-5 text-emerald-400" />,
     },
     {
-      id: 'streak_shield',
-      name: 'Streak Shield (+1)',
-      cost: 150,
-      category: 'Defense',
-      desc: 'Protects your active daily streak across missed exam or recovery days (max 3).',
-      icon: <Shield className="w-5 h-5 text-amber-400" />,
+      id: 'mystery_crate',
+      name: 'Mystery Title Crate',
+      cost: 180,
+      category: 'Cosmetic',
+      desc: 'Unlocks a random rare cosmetic Title directly onto your StarVortexAI profile.',
+      icon: <Gift className="w-5 h-5 text-purple-400" />,
     },
     {
       id: 'skip_token_1',
@@ -138,14 +150,6 @@ export function ArmoryTab({
       icon: <FastForward className="w-5 h-5 text-indigo-400" />,
     },
     {
-      id: 'attr_tome_3',
-      name: 'Mastery Tome (+3 Pts)',
-      cost: 240,
-      category: 'Attributes',
-      desc: 'Grants +3 unspent Attribute Points immediately to invest into any Core Attribute.',
-      icon: <BookOpen className="w-5 h-5 text-cyan-400" />,
-    },
-    {
       id: 'xp_catalyst_450',
       name: 'XP Catalyst (+450 XP)',
       cost: 200,
@@ -154,12 +158,20 @@ export function ArmoryTab({
       icon: <TrendingUp className="w-5 h-5 text-blue-300" />,
     },
     {
-      id: 'mystery_crate',
-      name: 'Mystery Title Crate',
-      cost: 180,
-      category: 'Cosmetic',
-      desc: 'Unlocks a random rare cosmetic Title directly onto your StarVortexAI profile.',
-      icon: <Gift className="w-5 h-5 text-purple-400" />,
+      id: 'boost_1h',
+      name: '2x XP Overdrive (1h)',
+      cost: 220,
+      category: 'XP Boost',
+      desc: 'Full hour of 2x XP acceleration for deep work marathons or boss clears.',
+      icon: <Flame className="w-5 h-5 text-orange-400" />,
+    },
+    {
+      id: 'attr_tome_3',
+      name: 'Mastery Tome (+3 Pts)',
+      cost: 240,
+      category: 'Attributes',
+      desc: 'Grants +3 unspent Attribute Points immediately to invest into any Core Attribute.',
+      icon: <BookOpen className="w-5 h-5 text-cyan-400" />,
     },
     {
       id: 'respec_token',
@@ -168,6 +180,60 @@ export function ArmoryTab({
       category: 'Build Reset',
       desc: 'Refunds all spent Attribute points back into your unspent pool to rebuild your class.',
       icon: <RotateCcw className="w-5 h-5 text-rose-400" />,
+    },
+    {
+      id: 'boost_6h',
+      name: '2x XP Marathon (6h)',
+      cost: 500,
+      category: 'High-Tier Boost',
+      desc: 'Stacks +6 full hours of 2x XP Overdrive for weekend study or project sprints.',
+      icon: <Flame className="w-5 h-5 text-orange-400" />,
+      highTier: true,
+    },
+    {
+      id: 'credit_boost_6h',
+      name: '2x Credit Surge (6h)',
+      cost: 650,
+      category: 'Vault Surge',
+      desc: 'Stacks +6 hours of doubled Grind Credit income across all quests, habits, and focus cycles.',
+      icon: <Coins className="w-5 h-5 text-emerald-400" />,
+      highTier: true,
+    },
+    {
+      id: 'xp_core_1500',
+      name: 'Aether XP Core (+1,500 XP)',
+      cost: 900,
+      category: 'Ascension',
+      desc: 'High-density XP core that injects +1,500 instant XP to break into higher Sectors.',
+      icon: <Zap className="w-5 h-5 text-blue-400" />,
+      highTier: true,
+    },
+    {
+      id: 'omnistat_relic',
+      name: 'Omnistat Relic (+2 All Stats)',
+      cost: 1500,
+      category: 'All-Stat Relic',
+      desc: 'Permanently boosts Knowledge, Skill, Relationships, Creation, and Discipline by +2 each (+10 total stats).',
+      icon: <Sparkles className="w-5 h-5 text-cyan-400" />,
+      highTier: true,
+    },
+    {
+      id: 'grandmaster_cache',
+      name: 'Grandmaster Cache',
+      cost: 2500,
+      category: 'Elite Vault',
+      desc: 'Grants +3,000 instant XP, +5 unspent Attribute Points, and +4 Quest Skip Tokens in one drop.',
+      icon: <Layers className="w-5 h-5 text-purple-400" />,
+      highTier: true,
+    },
+    {
+      id: 'sovereign_ascension',
+      name: 'Sovereign Ascension Relic',
+      cost: 5000,
+      category: 'Endgame Relic',
+      desc: 'Ultimate F2P flex: +7,500 XP, +3 to all 5 Core Attributes, and permanently unlocks & equips "Credit Sovereign".',
+      icon: <Crown className="w-5 h-5 text-amber-400" />,
+      highTier: true,
     },
   ];
 
@@ -184,17 +250,21 @@ export function ArmoryTab({
       <section className="bg-zinc-950 border border-zinc-800 rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">
           <p className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">
-            GrindOS Armory · Internal GrindOS Currency
+            StarVortexAI Ecosystem Wallet · Shared Currency
           </p>
-          <div className="flex flex-wrap items-baseline gap-4">
-            <h2 className="text-3xl font-black tracking-tight text-white tabular-nums">
-              {profile.grindCredits.toLocaleString()}{' '}
-              <span className="text-sm font-mono text-emerald-400 uppercase">Grind Credits</span>
-            </h2>
-            <span className="text-xs font-mono text-zinc-400 tabular-nums">
-              Skip Tokens: {preferences.questSkipTokens} · Shields: {preferences.streakShields}/3 ·
-              Unspent Pts: {preferences.unspentAttributePoints}
-            </span>
+          <div className="flex flex-wrap items-baseline gap-6">
+            <div className="flex items-center gap-2">
+              <span className="text-3xl font-black tracking-tight text-white tabular-nums">
+                ⭐️ {profile.stars.toLocaleString()}
+              </span>
+              <span className="text-sm font-mono text-amber-400 uppercase">Ecosystem Stars</span>
+            </div>
+            <div className="flex items-center gap-2 border-l border-zinc-800 pl-4">
+              <span className="text-xl font-bold text-emerald-400 tabular-nums">
+                {profile.grindCredits.toLocaleString()}
+              </span>
+              <span className="text-xs font-mono text-zinc-400 uppercase">Grind Credits</span>
+            </div>
           </div>
         </div>
 
@@ -214,14 +284,14 @@ export function ArmoryTab({
           <p className="text-[11px] font-mono text-zinc-400">
             Tier:{' '}
             <span className={isPassHolder ? 'text-amber-400' : 'text-emerald-400'}>
-              {isPassHolder ? 'StarVortex Pass Holder' : 'F2P Pure'}
+              {isPassHolder ? 'StarVortex Pass Holder' : 'Operative'}
             </span>
           </p>
         </div>
       </section>
 
       {notice && (
-        <div className="bg-zinc-950 border border-blue-500/40 rounded-xl px-4 py-3 text-xs font-mono text-blue-300 flex items-center justify-between gap-4">
+        <div className="bg-zinc-950 border border-amber-500/40 rounded-xl px-4 py-3 text-xs font-mono text-amber-300 flex items-center justify-between gap-4">
           <span>{notice}</span>
           <button
             type="button"
@@ -246,7 +316,7 @@ export function ArmoryTab({
             </p>
           </div>
           <span className="text-[10px] font-mono uppercase text-emerald-400">
-            9 F2P Unlocks Available
+            15 F2P Unlocks · Up to 5,000 Credits
           </span>
         </div>
 
@@ -256,7 +326,11 @@ export function ArmoryTab({
             return (
               <div
                 key={item.id}
-                className="p-4 rounded-xl bg-zinc-900/30 border border-zinc-800 flex flex-col justify-between gap-4"
+                className={`p-4 rounded-xl border flex flex-col justify-between gap-4 ${
+                  item.highTier
+                    ? 'bg-zinc-900/50 border-zinc-700/80'
+                    : 'bg-zinc-900/30 border-zinc-800'
+                }`}
               >
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
@@ -267,7 +341,7 @@ export function ArmoryTab({
                       </span>
                     </div>
                     <span className="text-xs font-mono font-bold text-emerald-400 tabular-nums">
-                      {item.cost} Credits
+                      {item.cost.toLocaleString()} Credits
                     </span>
                   </div>
                   <h4 className="font-bold text-white">{item.name}</h4>
@@ -281,8 +355,8 @@ export function ArmoryTab({
                   className="w-full py-2.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white disabled:bg-zinc-900 disabled:text-zinc-600 disabled:border disabled:border-zinc-800 transition-colors"
                 >
                   {canAfford
-                    ? `Unlock (${item.cost} Credits)`
-                    : `Need ${item.cost - profile.grindCredits} More`}
+                    ? `Unlock (${item.cost.toLocaleString()} Credits)`
+                    : `Need ${(item.cost - profile.grindCredits).toLocaleString()} More`}
                 </button>
               </div>
             );
@@ -290,20 +364,20 @@ export function ArmoryTab({
         </div>
       </section>
 
-      {/* P2W Gamepasses & Bundles */}
+      {/* StarVortex Ecosystem Star Store (Passes & Supply Packs) */}
       <section className="bg-zinc-950 border border-zinc-800 rounded-xl p-6 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-lg font-bold text-white flex items-center gap-2">
               <Crown className="w-5 h-5 text-amber-400" />
-              StarVortex Gamepasses & Supporter Packs
+              StarVortex Ecosystem Star Store
             </h3>
             <p className="text-xs text-zinc-500 mt-0.5">
-              Toggle permanent passes or claim instant supply packs in sandbox mode; F2P Pure players retain a dedicated Leaderboard view.
+              Spend your shared ecosystem-wide Star balance (from /users/{profile.uid}) to unlock permanent Gamepasses and Supply Packs.
             </p>
           </div>
           <span className="text-[10px] font-mono uppercase text-amber-400">
-            4 Passes · 4 Supply Packs
+            4 Passes · 4 Supply Packs · Paid in Stars
           </span>
         </div>
 
@@ -314,30 +388,31 @@ export function ArmoryTab({
               {
                 key: 'doubleXp' as keyof PassFlags,
                 title: 'Permanent 2x XP Pass',
-                price: '$4.99 / Sandbox',
+                cost: 350,
                 desc: 'Permanently doubles all earned XP across quests, habits, focus cycles, and bridge syncs (stacks with Overdrive to 2.5x).',
               },
               {
                 key: 'statSurge' as keyof PassFlags,
                 title: '1.5x Mastery / Stat Surge',
-                price: '$3.99 / Sandbox',
+                cost: 250,
                 desc: 'Accelerates Core Attribute points gained on quests, focus cycles, and external bridge events by 1.5x.',
               },
               {
                 key: 'creditMint' as keyof PassFlags,
                 title: 'Grind Mint Pass (+50% Credits)',
-                price: '$3.49 / Sandbox',
+                cost: 250,
                 desc: 'Permanently boosts Grind Credits earned from quests, habits, and focus cycles by +50% (stacks to 2.5x with Credit Surge).',
               },
               {
                 key: 'vip' as keyof PassFlags,
                 title: 'Vortex VIP Pass',
-                price: '$7.99 / Sandbox',
+                cost: 500,
                 desc: 'Unlocks animated VIP star badge, 5 custom profile auras, exclusive VIP Titles, unlimited Goal Breakdown, and private Squad challenges.',
               },
             ] as const
           ).map((pass) => {
             const owned = Boolean(profile.passes?.[pass.key]);
+            const canAfford = profile.stars >= pass.cost;
             return (
               <div
                 key={pass.key}
@@ -349,7 +424,7 @@ export function ArmoryTab({
               >
                 <div className="space-y-2">
                   <div className="flex items-center justify-between text-xs font-mono">
-                    <span className="text-amber-400">{pass.price}</span>
+                    <span className="text-amber-400 font-bold">⭐️ {pass.cost} Stars</span>
                     {owned && <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
                   </div>
                   <h4 className="font-bold text-white">{pass.title}</h4>
@@ -358,14 +433,21 @@ export function ArmoryTab({
 
                 <button
                   type="button"
-                  onClick={() => onTogglePass(pass.key)}
+                  disabled={!owned && !canAfford}
+                  onClick={() => handlePassPurchase(pass.key, pass.cost)}
                   className={`w-full py-2.5 rounded-lg text-xs font-bold transition-colors ${
                     owned
                       ? 'bg-zinc-900 border border-zinc-700 text-zinc-300 hover:bg-zinc-800'
-                      : 'bg-amber-500 hover:bg-amber-400 text-black'
+                      : canAfford
+                        ? 'bg-amber-500 hover:bg-amber-400 text-black'
+                        : 'bg-zinc-900 text-zinc-600 border border-zinc-800 cursor-not-allowed'
                   }`}
                 >
-                  {owned ? 'Active (Click to Toggle Off)' : 'Activate Pass'}
+                  {owned
+                    ? 'Pass Active (Owned)'
+                    : canAfford
+                      ? `Unlock for ⭐️ ${pass.cost} Stars`
+                      : `Need ${(pass.cost - profile.stars).toLocaleString()} More Stars`}
                 </button>
               </div>
             );
@@ -374,85 +456,69 @@ export function ArmoryTab({
 
         {/* 4 Supply Packs (2x2) */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-zinc-900">
-          <div className="p-4 rounded-xl bg-zinc-900/30 border border-zinc-800 flex flex-col justify-between gap-3">
-            <div>
-              <div className="flex items-center justify-between text-xs font-mono text-amber-400 mb-1">
-                <span>$1.99 / Sandbox · Starter</span>
-                <TrendingUp className="w-4 h-4" />
+          {(
+            [
+              {
+                id: 'xp_pack_1000' as P2WBundleId,
+                title: 'Apex XP Surge (+1,000 XP)',
+                cost: 100,
+                desc: 'Grants +1,000 XP and +100 Grind Credits immediately to jumpstart Sector climbs.',
+                icon: <TrendingUp className="w-4 h-4" />,
+              },
+              {
+                id: 'xp_pack_3500' as P2WBundleId,
+                title: 'Overlord XP Vault (+3,500 XP)',
+                cost: 300,
+                desc: 'Grants +3,500 XP and +250 Grind Credits to leap across Vortex Rank tiers.',
+                icon: <Layers className="w-4 h-4" />,
+              },
+              {
+                id: 'skip_pack_3' as P2WBundleId,
+                title: 'Quest Skip Pack (+3 Tokens)',
+                cost: 150,
+                desc: 'Adds 3 Quest Skip Tokens usable to instant-clear any Daily or Focus quest on your board.',
+                icon: <FastForward className="w-4 h-4" />,
+              },
+              {
+                id: 'attr_pack_5' as P2WBundleId,
+                title: 'Grandmaster Attribute Kit (+5 Pts)',
+                cost: 200,
+                desc: 'Adds +5 unspent Attribute Points, +2 Streak Shields (max 3), and +100 Grind Credits.',
+                icon: <Shield className="w-4 h-4" />,
+              },
+            ] as const
+          ).map((pack) => {
+            const canAfford = profile.stars >= pack.cost;
+            return (
+              <div
+                key={pack.id}
+                className="p-4 rounded-xl bg-zinc-900/30 border border-zinc-800 flex flex-col justify-between gap-3"
+              >
+                <div>
+                  <div className="flex items-center justify-between text-xs font-mono text-amber-400 mb-1">
+                    <span>⭐️ {pack.cost} Stars</span>
+                    {pack.icon}
+                  </div>
+                  <h4 className="font-bold text-sm text-white">{pack.title}</h4>
+                  <p className="text-xs text-zinc-400 mt-1">{pack.desc}</p>
+                </div>
+                <button
+                  type="button"
+                  disabled={!canAfford}
+                  onClick={() => handleBundlePurchase(pack.id, pack.cost)}
+                  className={`w-full py-2 rounded-lg text-xs font-bold border transition-colors ${
+                    canAfford
+                      ? 'bg-zinc-900 hover:bg-zinc-800 border-amber-500/40 text-amber-300'
+                      : 'bg-zinc-900/50 text-zinc-600 border-zinc-800 cursor-not-allowed'
+                  }`}
+                >
+                  {canAfford
+                    ? `Claim for ⭐️ ${pack.cost} Stars`
+                    : `Need ${(pack.cost - profile.stars).toLocaleString()} More Stars`}
+                </button>
               </div>
-              <h4 className="font-bold text-sm text-white">Apex XP Surge (+1,000 XP)</h4>
-              <p className="text-xs text-zinc-400 mt-1">
-                Grants +1,000 XP and +100 Grind Credits immediately to jumpstart Sector climbs.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => handleBundleClaim('xp_pack_1000')}
-              className="w-full py-2 rounded-lg text-xs font-bold bg-zinc-900 hover:bg-zinc-800 border border-amber-500/40 text-amber-300 transition-colors"
-            >
-              Claim XP Surge (+1,000 XP)
-            </button>
-          </div>
-
-          <div className="p-4 rounded-xl bg-zinc-900/30 border border-zinc-800 flex flex-col justify-between gap-3">
-            <div>
-              <div className="flex items-center justify-between text-xs font-mono text-amber-400 mb-1">
-                <span>$5.99 / Sandbox · Heavy</span>
-                <Layers className="w-4 h-4" />
-              </div>
-              <h4 className="font-bold text-sm text-white">Overlord XP Vault (+3,500 XP)</h4>
-              <p className="text-xs text-zinc-400 mt-1">
-                Grants +3,500 XP and +250 Grind Credits to leap across Vortex Rank tiers.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => handleBundleClaim('xp_pack_3500')}
-              className="w-full py-2 rounded-lg text-xs font-bold bg-zinc-900 hover:bg-zinc-800 border border-amber-500/40 text-amber-300 transition-colors"
-            >
-              Claim XP Vault (+3,500 XP)
-            </button>
-          </div>
-
-          <div className="p-4 rounded-xl bg-zinc-900/30 border border-zinc-800 flex flex-col justify-between gap-3">
-            <div>
-              <div className="flex items-center justify-between text-xs font-mono text-amber-400 mb-1">
-                <span>$2.49 / Sandbox · Utility</span>
-                <FastForward className="w-4 h-4" />
-              </div>
-              <h4 className="font-bold text-sm text-white">Quest Skip Pack (+3 Tokens)</h4>
-              <p className="text-xs text-zinc-400 mt-1">
-                Adds 3 Quest Skip Tokens usable to instant-clear any Daily or Focus quest on your board.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => handleBundleClaim('skip_pack_3')}
-              className="w-full py-2 rounded-lg text-xs font-bold bg-zinc-900 hover:bg-zinc-800 border border-amber-500/40 text-amber-300 transition-colors"
-            >
-              Claim Skip Pack (+3 Tokens)
-            </button>
-          </div>
-
-          <div className="p-4 rounded-xl bg-zinc-900/30 border border-zinc-800 flex flex-col justify-between gap-3">
-            <div>
-              <div className="flex items-center justify-between text-xs font-mono text-amber-400 mb-1">
-                <span>$3.99 / Sandbox · Build</span>
-                <Shield className="w-4 h-4" />
-              </div>
-              <h4 className="font-bold text-sm text-white">Grandmaster Attribute Kit (+5 Pts)</h4>
-              <p className="text-xs text-zinc-400 mt-1">
-                Adds +5 unspent Attribute Points, +2 Streak Shields (max 3), and +100 Grind Credits.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => handleBundleClaim('attr_pack_5')}
-              className="w-full py-2 rounded-lg text-xs font-bold bg-zinc-900 hover:bg-zinc-800 border border-amber-500/40 text-amber-300 transition-colors"
-            >
-              Claim Attribute Kit (+5 Pts)
-            </button>
-          </div>
+            );
+          })}
         </div>
 
         {/* VIP Studio: Aura + Exclusive Titles */}

@@ -48,6 +48,7 @@ export interface EcosystemUserDoc {
   titles?: string[];
   achievements: number;
   grindCredits: number;
+  stars: number;
   passes: PassFlags;
   externalXpQueue?: ExternalXpEvent[];
   stats: CoreStats;

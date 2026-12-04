@@ -61,6 +61,7 @@ export function buildUserContractPayload(
     xp: number;
     streak: number;
     grindCredits: number;
+    stars?: number;
     passes: PassFlags;
     stats: CoreStats;
     questsCompleted?: number;
@@ -73,6 +74,12 @@ export function buildUserContractPayload(
 ) {
   const safeXp = Math.max(0, Math.floor(next.xp));
   const safeCredits = Math.max(0, Math.floor(next.grindCredits));
+  const rawExistingStars = (existingData as { stars?: unknown } | null)?.stars;
+  const resolvedExistingStars = typeof rawExistingStars === 'number' ? rawExistingStars : 250;
+  const safeStars = Math.max(
+    0,
+    Math.floor(next.stars ?? resolvedExistingStars)
+  );
   const level = computeLevel(safeXp);
   const rank = computeVortexRank(safeXp, level, existingData?.rank);
 
@@ -115,6 +122,7 @@ export function buildUserContractPayload(
     rank,
     achievements: Math.max(existingAchievements, unlockedAchievements.length),
     grindCredits: safeCredits,
+    stars: safeStars,
     passes: normalizePasses(next.passes),
     stats: normalizeStats(next.stats),
   };
@@ -206,6 +214,10 @@ export async function syncEcosystemUser(
       : typeof legacyShards === 'number'
         ? Math.max(0, legacyShards)
         : 0;
+  const stars =
+    typeof existingData?.stars === 'number'
+      ? Math.max(0, existingData.stars)
+      : 250;
   const passes = normalizePasses(existingData?.passes);
   const stats = normalizeStats(existingData?.stats);
 
@@ -215,6 +227,7 @@ export async function syncEcosystemUser(
       xp,
       streak,
       grindCredits,
+      stars,
       passes,
       stats,
       questsCompleted: counts?.questsCompleted ?? 0,
@@ -260,6 +273,7 @@ export async function syncEcosystemUser(
     titles: Array.from(new Set([...existingTitles, ...earnedTitles])),
     achievements: payload.achievements as number,
     grindCredits,
+    stars,
     passes,
     externalXpQueue: Array.isArray(existingData?.externalXpQueue)
       ? existingData.externalXpQueue
@@ -274,6 +288,7 @@ export async function writeProgressionSync(
     xp: number;
     streak: number;
     grindCredits: number;
+    stars?: number;
     passes: PassFlags;
     stats: CoreStats;
     questsCompleted?: number;

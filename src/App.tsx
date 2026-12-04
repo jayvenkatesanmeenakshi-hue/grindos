@@ -581,6 +581,12 @@ export default function App() {
               : typeof raw.shards === 'number'
                 ? Math.max(0, raw.shards)
                 : 0;
+          const stars =
+            typeof raw.stars === 'number'
+              ? Math.max(0, raw.stars)
+              : typeof raw.shards === 'number'
+                ? Math.max(0, raw.shards)
+                : 250;
           const passes = normalizePasses(raw.passes);
           const rank = computeVortexRank(xp, level, raw.rank);
           const rawQueue = Array.isArray(raw.externalXpQueue) ? raw.externalXpQueue : [];
@@ -603,6 +609,7 @@ export default function App() {
             titles: Array.isArray(raw.titles) ? raw.titles : [rank],
             achievements: typeof raw.achievements === 'number' ? raw.achievements : 0,
             grindCredits,
+            stars,
             passes,
             externalXpQueue: rawQueue,
             stats,
@@ -1331,14 +1338,20 @@ export default function App() {
     if (!user || !profile) return { ok: false, message: 'Sign in required.' };
     const costs: Record<F2PCreditItemId, number> = {
       boost_30m: 120,
-      boost_1h: 220,
-      credit_boost_1h: 160,
       streak_shield: 150,
-      skip_token_1: 190,
-      attr_tome_3: 240,
-      xp_catalyst_450: 200,
+      credit_boost_1h: 160,
       mystery_crate: 180,
+      skip_token_1: 190,
+      xp_catalyst_450: 200,
+      boost_1h: 220,
+      attr_tome_3: 240,
       respec_token: 250,
+      boost_6h: 500,
+      credit_boost_6h: 650,
+      xp_core_1500: 900,
+      omnistat_relic: 1500,
+      grandmaster_cache: 2500,
+      sovereign_ascension: 5000,
     };
     const cost = costs[itemId];
     if (profile.grindCredits < cost) {
@@ -1353,8 +1366,13 @@ export default function App() {
     let extraTitles: string[] = [];
     let message = 'Purchase complete.';
 
-    if (itemId === 'boost_30m' || itemId === 'boost_1h') {
-      const addMs = itemId === 'boost_30m' ? 30 * 60 * 1000 : 60 * 60 * 1000;
+    if (itemId === 'boost_30m' || itemId === 'boost_1h' || itemId === 'boost_6h') {
+      const addMs =
+        itemId === 'boost_30m'
+          ? 30 * 60 * 1000
+          : itemId === 'boost_1h'
+            ? 60 * 60 * 1000
+            : 6 * 60 * 60 * 1000;
       const baseTime =
         currentPrefs.xpBoostExpiresAt && currentPrefs.xpBoostExpiresAt > Date.now()
           ? currentPrefs.xpBoostExpiresAt
@@ -1363,14 +1381,20 @@ export default function App() {
       message =
         itemId === 'boost_30m'
           ? 'Activated 2x XP Overdrive for 30 minutes!'
-          : 'Activated 2x XP Overdrive for 1 hour!';
-    } else if (itemId === 'credit_boost_1h') {
+          : itemId === 'boost_1h'
+            ? 'Activated 2x XP Overdrive for 1 hour!'
+            : 'Activated 2x XP Marathon (+6 hours added)!';
+    } else if (itemId === 'credit_boost_1h' || itemId === 'credit_boost_6h') {
+      const addMs = itemId === 'credit_boost_1h' ? 60 * 60 * 1000 : 6 * 60 * 60 * 1000;
       const baseTime =
         currentPrefs.creditBoostExpiresAt && currentPrefs.creditBoostExpiresAt > Date.now()
           ? currentPrefs.creditBoostExpiresAt
           : Date.now();
-      nextPrefs.creditBoostExpiresAt = baseTime + 60 * 60 * 1000;
-      message = 'Activated 2x Credit Surge for 1 hour!';
+      nextPrefs.creditBoostExpiresAt = baseTime + addMs;
+      message =
+        itemId === 'credit_boost_1h'
+          ? 'Activated 2x Credit Surge for 1 hour!'
+          : 'Activated 2x Credit Surge (+6 hours added)!';
     } else if (itemId === 'streak_shield') {
       if (currentPrefs.streakShields >= 3) {
         return { ok: false, message: 'You already carry the maximum of 3 Streak Shields.' };
@@ -1383,17 +1407,55 @@ export default function App() {
     } else if (itemId === 'attr_tome_3') {
       nextPrefs.unspentAttributePoints = currentPrefs.unspentAttributePoints + 3;
       message = 'Mastery Tome absorbed: +3 unspent Attribute Points added!';
-    } else if (itemId === 'xp_catalyst_450') {
-      xpGainedNow = 450;
+    } else if (itemId === 'xp_catalyst_450' || itemId === 'xp_core_1500') {
+      xpGainedNow = itemId === 'xp_catalyst_450' ? 450 : 1500;
       nextXp = profile.xp + xpGainedNow;
       const oldLvl = computeLevel(profile.xp);
       const newLvl = computeLevel(nextXp);
       const levelsGained = Math.max(0, newLvl - oldLvl);
       nextPrefs.unspentAttributePoints = currentPrefs.unspentAttributePoints + levelsGained;
+      const label = itemId === 'xp_catalyst_450' ? 'XP Catalyst' : 'Aether XP Core';
       message =
         levelsGained > 0
-          ? `XP Catalyst infused: +450 XP & reached Level ${newLvl}!`
-          : 'XP Catalyst infused: +450 XP added!';
+          ? `${label} infused: +${xpGainedNow.toLocaleString()} XP & reached Level ${newLvl}!`
+          : `${label} infused: +${xpGainedNow.toLocaleString()} XP added!`;
+    } else if (itemId === 'omnistat_relic') {
+      nextStats = {
+        knowledge: nextStats.knowledge + 2,
+        skill: nextStats.skill + 2,
+        relationships: nextStats.relationships + 2,
+        creation: nextStats.creation + 2,
+        discipline: nextStats.discipline + 2,
+      };
+      message = 'Omnistat Relic absorbed: +2 to ALL 5 Core Attributes (+10 total stats)!';
+    } else if (itemId === 'grandmaster_cache') {
+      xpGainedNow = 3000;
+      nextXp = profile.xp + xpGainedNow;
+      const oldLvl = computeLevel(profile.xp);
+      const newLvl = computeLevel(nextXp);
+      const levelsGained = Math.max(0, newLvl - oldLvl);
+      nextPrefs.unspentAttributePoints =
+        currentPrefs.unspentAttributePoints + 5 + levelsGained;
+      nextPrefs.questSkipTokens = currentPrefs.questSkipTokens + 4;
+      message = `Grandmaster Cache opened: +3,000 XP, +5 Attribute Points, & +4 Skip Tokens!`;
+    } else if (itemId === 'sovereign_ascension') {
+      xpGainedNow = 7500;
+      nextXp = profile.xp + xpGainedNow;
+      const oldLvl = computeLevel(profile.xp);
+      const newLvl = computeLevel(nextXp);
+      const levelsGained = Math.max(0, newLvl - oldLvl);
+      nextPrefs.unspentAttributePoints = currentPrefs.unspentAttributePoints + levelsGained;
+      nextStats = {
+        knowledge: nextStats.knowledge + 3,
+        skill: nextStats.skill + 3,
+        relationships: nextStats.relationships + 3,
+        creation: nextStats.creation + 3,
+        discipline: nextStats.discipline + 3,
+      };
+      extraTitles = ['Credit Sovereign'];
+      nextPrefs.activeTitle = 'Credit Sovereign';
+      message =
+        'Sovereign Ascension complete: +7,500 XP, +3 All Attributes, & "Credit Sovereign" title equipped!';
     } else if (itemId === 'mystery_crate') {
       const rolledTitle = rollMysteryTitle(profile.titles || []);
       extraTitles = [rolledTitle];
@@ -1446,18 +1508,51 @@ export default function App() {
     return { ok: true, message };
   };
 
-  const handleTogglePass = async (passKey: keyof PassFlags) => {
-    if (!user || !profile) return;
+  const handleBuyPassWithStars = async (
+    passKey: keyof PassFlags,
+    cost: number
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (!user || !profile) return { ok: false, message: 'Sign in required.' };
+    if (profile.passes[passKey]) {
+      const nextPasses: PassFlags = {
+        ...profile.passes,
+        [passKey]: false,
+      };
+      await writeProgressionSync(
+        user,
+        {
+          xp: profile.xp,
+          streak: profile.streak,
+          grindCredits: profile.grindCredits,
+          stars: profile.stars,
+          passes: nextPasses,
+          stats: profile.stats,
+          questsCompleted: quests.filter((q) => q.completed).length,
+          bossQuestsCompleted: preferencesRef.current.bossQuestsCompleted,
+          focusCyclesCompleted: preferencesRef.current.focusCyclesCompleted,
+        },
+        profile
+      );
+      return { ok: true, message: `Deactivated pass: ${passKey}` };
+    }
+
+    if (profile.stars < cost) {
+      return { ok: false, message: `Insufficient Ecosystem Stars (Need ⭐️ ${cost}).` };
+    }
+
     const nextPasses: PassFlags = {
       ...profile.passes,
-      [passKey]: !profile.passes[passKey],
+      [passKey]: true,
     };
+    const nextStars = profile.stars - cost;
+
     await writeProgressionSync(
       user,
       {
         xp: profile.xp,
         streak: profile.streak,
         grindCredits: profile.grindCredits,
+        stars: nextStars,
         passes: nextPasses,
         stats: profile.stats,
         questsCompleted: quests.filter((q) => q.completed).length,
@@ -1466,31 +1561,45 @@ export default function App() {
       },
       profile
     );
+    await recordActivityLog(user.uid, {
+      action: `ARMORY: Unlocked Pass (${passKey}) for ⭐️ ${cost} Stars`,
+      xpGained: 0,
+      source: 'shop',
+    });
+    return { ok: true, message: `Successfully unlocked pass for ⭐️ ${cost} Stars!` };
   };
 
-  const handleBuyBundle = async (bundleId: P2WBundleId): Promise<string> => {
-    if (!user || !profile) return 'Sign in required.';
+  const handleBuyBundleWithStars = async (
+    bundleId: P2WBundleId,
+    cost: number
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (!user || !profile) return { ok: false, message: 'Sign in required.' };
+    if (profile.stars < cost) {
+      return { ok: false, message: `Insufficient Ecosystem Stars (Need ⭐️ ${cost}).` };
+    }
+
+    const nextStars = profile.stars - cost;
+    let msg = 'Supply pack claimed!';
+
     if (bundleId === 'xp_pack_1000') {
       await applyProgressionDelta({
         xpDelta: 1000,
         creditsDelta: 100,
         scaleCredits: false,
-        actionLabel: 'ARMORY: Claimed Apex XP Surge (+1,000 XP · +100 Credits)',
+        actionLabel: 'ARMORY: Claimed Apex XP Surge with Stars (+1,000 XP · +100 Credits)',
         source: 'shop',
       });
-      return 'Claimed Apex XP Surge (+1,000 XP & +100 Grind Credits)!';
-    }
-    if (bundleId === 'xp_pack_3500') {
+      msg = 'Claimed Apex XP Surge (+1,000 XP & +100 Credits)!';
+    } else if (bundleId === 'xp_pack_3500') {
       await applyProgressionDelta({
         xpDelta: 3500,
         creditsDelta: 250,
         scaleCredits: false,
-        actionLabel: 'ARMORY: Claimed Overlord XP Vault (+3,500 XP · +250 Credits)',
+        actionLabel: 'ARMORY: Claimed Overlord XP Vault with Stars (+3,500 XP · +250 Credits)',
         source: 'shop',
       });
-      return 'Claimed Overlord XP Vault (+3,500 XP & +250 Grind Credits)!';
-    }
-    if (bundleId === 'skip_pack_3') {
+      msg = 'Claimed Overlord XP Vault (+3,500 XP & +250 Credits)!';
+    } else if (bundleId === 'skip_pack_3') {
       const nextPrefs: GrindOSPreferences = {
         ...preferencesRef.current,
         questSkipTokens: preferencesRef.current.questSkipTokens + 3,
@@ -1499,33 +1608,51 @@ export default function App() {
       setPreferences(nextPrefs);
       await savePreferences(user.uid, nextPrefs);
       await recordActivityLog(user.uid, {
-        action: 'ARMORY: Claimed Quest Skip Pack (+3 Skip Tokens)',
+        action: 'ARMORY: Claimed Quest Skip Pack with Stars (+3 Skip Tokens)',
         xpGained: 0,
         source: 'shop',
       });
-      return 'Claimed Quest Skip Pack (+3 Skip Tokens)!';
+      msg = 'Claimed Quest Skip Pack (+3 Skip Tokens)!';
+    } else if (bundleId === 'attr_pack_5') {
+      const currentPrefs = preferencesRef.current;
+      const nextShields = Math.min(3, currentPrefs.streakShields + 2);
+      const nextPrefs: GrindOSPreferences = {
+        ...currentPrefs,
+        unspentAttributePoints: currentPrefs.unspentAttributePoints + 5,
+        streakShields: nextShields,
+      };
+      preferencesRef.current = nextPrefs;
+      setPreferences(nextPrefs);
+      await savePreferences(user.uid, nextPrefs);
+      await applyProgressionDelta({
+        xpDelta: 0,
+        creditsDelta: 100,
+        scaleCredits: false,
+        actionLabel: 'ARMORY: Claimed Grandmaster Attribute Kit with Stars (+5 Attr Pts)',
+        source: 'shop',
+      });
+      msg = 'Claimed Grandmaster Attribute Kit (+5 Attribute Points, +2 Shields)!';
     }
 
-    // attr_pack_5
-    const currentPrefs = preferencesRef.current;
-    const nextShields = Math.min(3, currentPrefs.streakShields + 2);
-    const nextPrefs: GrindOSPreferences = {
-      ...currentPrefs,
-      unspentAttributePoints: currentPrefs.unspentAttributePoints + 5,
-      streakShields: nextShields,
-    };
-    preferencesRef.current = nextPrefs;
-    setPreferences(nextPrefs);
-    await savePreferences(user.uid, nextPrefs);
-    await applyProgressionDelta({
-      xpDelta: 0,
-      creditsDelta: 100,
-      scaleCredits: false,
-      actionLabel: 'ARMORY: Claimed Grandmaster Attribute Kit (+5 Attr Pts · +100 Credits)',
-      source: 'shop',
-    });
-    return 'Claimed Grandmaster Attribute Kit (+5 Attribute Points, Shields topped up, +100 Credits)!';
+    await writeProgressionSync(
+      user,
+      {
+        xp: profile.xp,
+        streak: profile.streak,
+        grindCredits: profile.grindCredits,
+        stars: nextStars,
+        passes: profile.passes,
+        stats: profile.stats,
+        questsCompleted: quests.filter((q) => q.completed).length,
+        bossQuestsCompleted: preferencesRef.current.bossQuestsCompleted,
+        focusCyclesCompleted: preferencesRef.current.focusCyclesCompleted,
+      },
+      profile
+    );
+
+    return { ok: true, message: msg };
   };
+
 
   const handleUpdateVipAura = async (aura: GrindOSPreferences['vipAura']) => {
     const nextPrefs = { ...preferencesRef.current, vipAura: aura };
@@ -2848,8 +2975,8 @@ export default function App() {
               profile={profile}
               preferences={preferences}
               onBuyCreditItem={handleBuyCreditItem}
-              onTogglePass={handleTogglePass}
-              onBuyBundle={handleBuyBundle}
+              onBuyPassWithStars={handleBuyPassWithStars}
+              onBuyBundleWithStars={handleBuyBundleWithStars}
               onUpdateVipAura={handleUpdateVipAura}
               onClaimVipTitle={handleClaimVipTitle}
             />
