@@ -14,7 +14,7 @@ import {
   BookOpen,
   CheckCircle2,
   Code,
-  Download,
+  Coins,
   Dumbbell,
   FastForward,
   Flame,
@@ -78,6 +78,7 @@ import {
   CORE_ATTRIBUTES,
   QUEST_TIERS,
   calculateAttributeGain,
+  calculateEarnedCredits,
   calculateEarnedXP,
   computeLevel,
   computeLevelProgress,
@@ -126,7 +127,7 @@ import { ProfileRanksTab } from './components/ProfileRanksTab';
 import { EcosystemTab } from './components/EcosystemTab';
 import { NeuralFeedTab } from './components/NeuralFeedTab';
 import { LeaderboardTab } from './components/LeaderboardTab';
-import { ArmoryTab } from './components/ArmoryTab';
+import { ArmoryTab, F2PCreditItemId, P2WBundleId } from './components/ArmoryTab';
 import { OperativeProfileModal } from './components/OperativeProfileModal';
 import { BridgeDrawer } from './components/BridgeDrawer';
 
@@ -184,8 +185,9 @@ const DEFAULT_CROSS_NODE: CrossNodeActivity = {
 const ProgressBar = ({ progress, className }: { progress: number; className?: string }) => (
   <div className={cn('h-4 w-full bg-zinc-900 border border-zinc-800 rounded-full overflow-hidden', className)}>
     <motion.div
-      initial={{ width: 0 }}
+      initial={false}
       animate={{ width: `${Math.min(100, Math.max(0, progress))}%` }}
+      transition={{ duration: 0.35, ease: 'easeOut' }}
       className="h-full bg-gradient-to-r from-blue-500 to-purple-600 shadow-[0_0_15px_rgba(59,130,246,0.5)]"
     />
   </div>
@@ -238,6 +240,144 @@ function formatActivityTime(ts: unknown): string {
   return 'Recent';
 }
 
+function PassportCallbackHandler({
+  onError,
+  onLoadingChange,
+}: {
+  onError: (msg: string | null) => void;
+  onLoadingChange: (loading: boolean) => void;
+}) {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const authToken =
+    searchParams.get('auth_token') ||
+    searchParams.get('token') ||
+    searchParams.get('custom_token');
+  const passportId = searchParams.get('passport_id');
+  const errorParam = searchParams.get('error');
+  const errorDesc = searchParams.get('error_description');
+  const cancelledParam = searchParams.get('cancelled') || searchParams.get('canceled');
+  const statusParam = searchParams.get('status');
+  const processedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const key = `${passportId ?? ''}:${authToken ?? ''}:${errorParam ?? ''}:${cancelledParam ?? ''}:${statusParam ?? ''}`;
+    if (processedRef.current === key) return;
+    processedRef.current = key;
+
+    let active = true;
+
+    const processCallback = async () => {
+      if (
+        cancelledParam === 'true' ||
+        statusParam === 'cancelled' ||
+        errorParam === 'access_denied'
+      ) {
+        if (active) {
+          onError('Passport sign-in was cancelled. You can return to Passport anytime.');
+          navigate('/', { replace: true });
+        }
+        return;
+      }
+
+      if (errorParam) {
+        if (active) {
+          onError(`Passport authentication error: ${errorDesc || errorParam}`);
+          navigate('/', { replace: true });
+        }
+        return;
+      }
+
+      if (authToken) {
+        try {
+          onLoadingChange(true);
+          const credential = await signInWithCustomToken(auth, authToken);
+
+          if (passportId && credential.user.uid !== passportId) {
+            await signOut(auth);
+            throw new Error(
+              'Passport identity mismatch: callback UID does not match verified session.'
+            );
+          }
+
+          if (active) {
+            onError(null);
+            navigate('/', { replace: true });
+          }
+        } catch (err: any) {
+          console.error('Passport Auth Failed:', err);
+          if (active) {
+            const code = err?.code || '';
+            const detail =
+              code === 'auth/invalid-custom-token' ||
+              code === 'auth/custom-token-mismatch'
+                ? 'Passport token is invalid or expired. Please sign in through Passport again.'
+                : err?.message || 'Unable to verify Passport authentication.';
+            onError(`Passport authentication failed: ${detail}`);
+            onLoadingChange(false);
+            navigate('/', { replace: true });
+          }
+        }
+        return;
+      }
+
+      await auth.authStateReady();
+      if (!active) return;
+
+      if (auth.currentUser) {
+        if (passportId && auth.currentUser.uid !== passportId) {
+          await signOut(auth);
+          onError(
+            'Passport identity mismatch: signed-in session does not match callback UID.'
+          );
+        } else {
+          onError(null);
+        }
+        navigate('/', { replace: true });
+        return;
+      }
+
+      onError(
+        passportId
+          ? 'Invalid Passport callback state: missing verified authentication token.'
+          : 'Invalid callback access: no verified Passport session was provided.'
+      );
+      navigate('/', { replace: true });
+    };
+
+    processCallback();
+    return () => {
+      active = false;
+    };
+  }, [
+    authToken,
+    passportId,
+    errorParam,
+    errorDesc,
+    cancelledParam,
+    statusParam,
+    navigate,
+    onError,
+    onLoadingChange,
+  ]);
+
+  return (
+    <div className="min-h-screen bg-black flex flex-col items-center justify-center gap-6 p-6">
+      <div className="relative">
+        <motion.div
+          animate={{ rotate: 360 }}
+          transition={{ duration: 1, repeat: Infinity, ease: 'linear' }}
+          className="w-16 h-16 border-4 border-indigo-500 border-t-transparent rounded-full"
+        />
+        <Shield className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-6 h-6 text-indigo-500" />
+      </div>
+      <p className="text-zinc-500 font-mono text-[10px] uppercase tracking-[0.2em]">
+        Validating Passport Credentials...
+      </p>
+    </div>
+  );
+}
+
 export default function App() {
   const navigate = useNavigate();
 
@@ -264,7 +404,7 @@ export default function App() {
       type: FeedPostType;
       content: string;
       xpDelta?: number;
-      shardsDelta?: number;
+      creditsDelta?: number;
       attribute?: CoreAttributeKey;
       sourceApp?: string;
     };
@@ -282,7 +422,7 @@ export default function App() {
   } | null>(null);
   const [xpFeedback, setXpFeedback] = useState<{
     amount: number;
-    shards?: number;
+    credits?: number;
     id: number;
   } | null>(null);
 
@@ -318,10 +458,19 @@ export default function App() {
   const syncedUidRef = useRef<string | null>(null);
   const preferencesRef = useRef<GrindOSPreferences>(DEFAULT_PREFERENCES);
   const processingBridgeIdsRef = useRef<Set<string>>(new Set());
+  const xpFeedbackTimerRef = useRef<number | null>(null);
+  const levelUpTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     preferencesRef.current = preferences;
   }, [preferences]);
+
+  useEffect(() => {
+    return () => {
+      if (xpFeedbackTimerRef.current) window.clearTimeout(xpFeedbackTimerRef.current);
+      if (levelUpTimerRef.current) window.clearTimeout(levelUpTimerRef.current);
+    };
+  }, []);
 
   const handleLogin = useCallback(() => {
     const redirectUri = encodeURIComponent(`${window.location.origin}/passport-login-success`);
@@ -331,11 +480,14 @@ export default function App() {
   const handleLogout = useCallback(async () => {
     try {
       localStorage.removeItem('passport_session');
+      if (xpFeedbackTimerRef.current) window.clearTimeout(xpFeedbackTimerRef.current);
+      if (levelUpTimerRef.current) window.clearTimeout(levelUpTimerRef.current);
       syncedUidRef.current = null;
       prevLevelRef.current = null;
       prevRankRef.current = null;
       processingBridgeIdsRef.current.clear();
       setLevelUpBanner(null);
+      setXpFeedback(null);
       setBridgeToast(null);
       setBridgeOpen(false);
       setInspectedOperative(null);
@@ -363,11 +515,14 @@ export default function App() {
     const unsubAuth = onAuthStateChanged(auth, async (u) => {
       setUser(u);
       if (!u) {
+        if (xpFeedbackTimerRef.current) window.clearTimeout(xpFeedbackTimerRef.current);
+        if (levelUpTimerRef.current) window.clearTimeout(levelUpTimerRef.current);
         syncedUidRef.current = null;
         prevLevelRef.current = null;
         prevRankRef.current = null;
         processingBridgeIdsRef.current.clear();
         setLevelUpBanner(null);
+        setXpFeedback(null);
         setBridgeToast(null);
         setBridgeOpen(false);
         setInspectedOperative(null);
@@ -416,11 +571,16 @@ export default function App() {
       (snapshot) => {
         if (!active) return;
         if (snapshot.exists()) {
-          const raw = snapshot.data() as Partial<EcosystemUserDoc>;
+          const raw = snapshot.data() as Partial<EcosystemUserDoc> & { shards?: unknown };
           const xp = typeof raw.xp === 'number' ? raw.xp : 0;
           const level = computeLevel(xp);
           const stats = normalizeStats(raw.stats);
-          const shards = typeof raw.shards === 'number' ? Math.max(0, raw.shards) : 0;
+          const grindCredits =
+            typeof raw.grindCredits === 'number'
+              ? Math.max(0, raw.grindCredits)
+              : typeof raw.shards === 'number'
+                ? Math.max(0, raw.shards)
+                : 0;
           const passes = normalizePasses(raw.passes);
           const rank = computeVortexRank(xp, level, raw.rank);
           const rawQueue = Array.isArray(raw.externalXpQueue) ? raw.externalXpQueue : [];
@@ -442,7 +602,7 @@ export default function App() {
             rank,
             titles: Array.isArray(raw.titles) ? raw.titles : [rank],
             achievements: typeof raw.achievements === 'number' ? raw.achievements : 0,
-            shards,
+            grindCredits,
             passes,
             externalXpQueue: rawQueue,
             stats,
@@ -452,13 +612,16 @@ export default function App() {
             const pointsGained = nextProfile.level - prevLevelRef.current;
             const rankChanged =
               prevRankRef.current !== null && prevRankRef.current !== nextProfile.rank;
+            if (levelUpTimerRef.current) window.clearTimeout(levelUpTimerRef.current);
             setLevelUpBanner({
               level: nextProfile.level,
               rank: nextProfile.rank,
               rankChanged,
               pointsGained,
             });
-            window.setTimeout(() => setLevelUpBanner(null), 3600);
+            levelUpTimerRef.current = window.setTimeout(() => {
+              setLevelUpBanner(null);
+            }, 3600);
           }
           prevLevelRef.current = nextProfile.level;
           prevRankRef.current = nextProfile.rank;
@@ -480,9 +643,13 @@ export default function App() {
             const hasTempBoost = Boolean(
               currentPrefs.xpBoostExpiresAt && currentPrefs.xpBoostExpiresAt > Date.now()
             );
+            const hasTempCreditBoostNow = Boolean(
+              currentPrefs.creditBoostExpiresAt &&
+                currentPrefs.creditBoostExpiresAt > Date.now()
+            );
 
             let totalBridgeXp = 0;
-            let totalBridgeShards = 0;
+            let totalBridgeCredits = 0;
             const bridgeStats = { ...nextProfile.stats };
             const bridgeApps: string[] = [];
 
@@ -506,10 +673,19 @@ export default function App() {
               const statDelta = calculateAttributeGain(1, nextProfile.passes.statSurge);
               bridgeStats[cat] = (bridgeStats[cat] || 0) + statDelta;
               totalBridgeXp += earnedXP;
-              totalBridgeShards +=
-                typeof ev.shards === 'number' && ev.shards >= 0
-                  ? Math.min(500, Math.round(ev.shards))
-                  : Math.max(10, Math.round(safeBase * 0.15));
+
+              const rawBaseCredits =
+                typeof ev.grindCredits === 'number' && ev.grindCredits >= 0
+                  ? Math.min(500, Math.round(ev.grindCredits))
+                  : typeof ev.shards === 'number' && ev.shards >= 0
+                    ? Math.min(500, Math.round(ev.shards))
+                    : Math.max(10, Math.round(safeBase * 0.15));
+              totalBridgeCredits += calculateEarnedCredits({
+                baseCredits: rawBaseCredits,
+                hasCreditMintPass: nextProfile.passes.creditMint,
+                hasTempCreditBoost: hasTempCreditBoostNow,
+              });
+
               if (typeof ev.sourceApp === 'string' && ev.sourceApp.trim()) {
                 bridgeApps.push(ev.sourceApp.trim().slice(0, 40));
               }
@@ -536,7 +712,7 @@ export default function App() {
               {
                 xp: newTotalXp,
                 streak: nextProfile.streak,
-                shards: nextProfile.shards + totalBridgeShards,
+                grindCredits: nextProfile.grindCredits + totalBridgeCredits,
                 passes: nextProfile.passes,
                 stats: bridgeStats,
                 bossQuestsCompleted: updatedPrefs.bossQuestsCompleted,
@@ -552,20 +728,20 @@ export default function App() {
                     action: `BRIDGE (${ev.sourceApp}): ${String(ev.label || 'Synced Milestone').slice(0, 100)}`,
                     attribute: ev.category,
                     xpGained: totalBridgeXp,
-                    shardsGained: totalBridgeShards,
+                    creditsGained: totalBridgeCredits,
                     source: 'bridge',
                   });
                 }
                 const appsLabel = Array.from(new Set(bridgeApps)).join(', ') || 'Ecosystem Node';
                 setBridgeToast({
-                  message: `Neural Sync: +${totalBridgeXp} XP & +${totalBridgeShards} Shards from ${appsLabel}!`,
+                  message: `Neural Sync: +${totalBridgeXp} XP & +${totalBridgeCredits} Grind Credits from ${appsLabel}!`,
                   postDraft: {
                     type: 'bridge',
                     content:
                       pendingEvents[0]?.label ||
                       `Synced +${totalBridgeXp} XP from ${appsLabel} via Passport Bridge.`,
                     xpDelta: totalBridgeXp,
-                    shardsDelta: totalBridgeShards,
+                    creditsDelta: totalBridgeCredits,
                     attribute: pendingEvents[0]?.category,
                     sourceApp: appsLabel,
                   },
@@ -648,7 +824,8 @@ export default function App() {
   const applyProgressionDelta = useCallback(
     async (opts: {
       xpDelta: number;
-      shardsDelta?: number;
+      creditsDelta?: number;
+      scaleCredits?: boolean;
       attribute?: CoreAttributeKey;
       attributeDelta?: number;
       actionLabel: string;
@@ -680,13 +857,13 @@ export default function App() {
         nextStats[opts.attribute] = Math.max(0, (nextStats[opts.attribute] || 0) + scaledDelta);
       }
 
-      const today = getTodayIsoDate();
-      const yesterday = getYesterdayIsoDate();
+      const todayStr = getTodayIsoDate();
+      const yesterdayStr = getYesterdayIsoDate();
       let nextStreak = profile.streak;
       let nextShields = currentPrefs.streakShields;
       let nextLastStreakDate = currentPrefs.lastStreakDate;
       let shieldNotice = '';
-      let bonusStreakShards = 0;
+      let bonusStreakCredits = 0;
 
       if (opts.advanceStreak) {
         const streakResult = computeStreakAdvance({
@@ -694,24 +871,37 @@ export default function App() {
           lastStreakDate: currentPrefs.lastStreakDate,
           streakShields: currentPrefs.streakShields,
           lastRestDate: currentPrefs.lastRestDate,
-          today,
-          yesterday,
+          today: todayStr,
+          yesterday: yesterdayStr,
         });
         if (streakResult.streakUpdated) {
           nextStreak = streakResult.nextStreak;
           nextShields = streakResult.nextShields;
-          nextLastStreakDate = today;
+          nextLastStreakDate = todayStr;
           if (streakResult.shieldUsed) {
             shieldNotice = ' [Shield Used]';
           } else if (streakResult.milestoneShieldEarned) {
             shieldNotice = ' [+1 Streak Shield]';
-            bonusStreakShards = 25;
+            bonusStreakCredits = 25;
           }
         }
       }
 
-      const totalShardsDelta = (opts.shardsDelta ?? 0) + bonusStreakShards;
-      const nextShards = Math.max(0, profile.shards + totalShardsDelta);
+      const hasTempCreditBoostNow = Boolean(
+        currentPrefs.creditBoostExpiresAt && currentPrefs.creditBoostExpiresAt > Date.now()
+      );
+      const rawCredits = opts.creditsDelta ?? 0;
+      const scaledCredits =
+        rawCredits > 0 && opts.scaleCredits !== false
+          ? calculateEarnedCredits({
+              baseCredits: rawCredits,
+              hasCreditMintPass: profile.passes.creditMint,
+              hasTempCreditBoost: hasTempCreditBoostNow,
+            })
+          : rawCredits;
+
+      const totalCreditsDelta = scaledCredits + bonusStreakCredits;
+      const nextCredits = Math.max(0, profile.grindCredits + totalCreditsDelta);
       const nextBossCount = currentPrefs.bossQuestsCompleted + (opts.bossQuestIncrement ?? 0);
       const nextFocusCount = currentPrefs.focusCyclesCompleted + (opts.focusCycleIncrement ?? 0);
       const nextUnspentPoints = currentPrefs.unspentAttributePoints + levelsGained;
@@ -746,7 +936,7 @@ export default function App() {
           {
             xp: nextXp,
             streak: nextStreak,
-            shards: nextShards,
+            grindCredits: nextCredits,
             passes: profile.passes,
             stats: nextStats,
             questsCompleted: completedCount,
@@ -760,30 +950,33 @@ export default function App() {
           action: `${opts.actionLabel}${shieldNotice}`,
           attribute: opts.attribute,
           xpGained: opts.xpDelta,
-          shardsGained: totalShardsDelta,
+          creditsGained: totalCreditsDelta,
           source: opts.source,
         });
 
+        if (xpFeedbackTimerRef.current) window.clearTimeout(xpFeedbackTimerRef.current);
         setXpFeedback({
           amount: opts.xpDelta,
-          shards: totalShardsDelta > 0 ? totalShardsDelta : undefined,
+          credits: totalCreditsDelta > 0 ? totalCreditsDelta : undefined,
           id: Date.now(),
         });
-        window.setTimeout(() => setXpFeedback(null), 2200);
+        xpFeedbackTimerRef.current = window.setTimeout(() => {
+          setXpFeedback(null);
+        }, 2200);
 
         if (opts.broadcastHint || levelsGained > 0) {
           setBridgeToast({
             message:
               levelsGained > 0
                 ? `Level ${nextLevel} reached! Share this milestone to the Neural Feed?`
-                : `Milestone cleared (+${opts.xpDelta} XP · +${totalShardsDelta} Shards)!`,
+                : `Milestone cleared (+${opts.xpDelta} XP · +${totalCreditsDelta} Credits)!`,
             postDraft: {
               type: levelsGained > 0 ? 'level_up' : opts.broadcastHint?.type || 'quest',
               content:
                 opts.broadcastHint?.content ||
                 `Reached Level ${nextLevel} in GrindOS!`,
               xpDelta: opts.xpDelta,
-              shardsDelta: totalShardsDelta,
+              creditsDelta: totalCreditsDelta,
               attribute: opts.attribute,
             },
           });
@@ -824,7 +1017,7 @@ export default function App() {
 
           applyProgressionDelta({
             xpDelta: earned,
-            shardsDelta: presetMinutes >= 45 ? 40 : 20,
+            creditsDelta: presetMinutes >= 45 ? 40 : 20,
             attribute: focusAttribute,
             attributeDelta: preset.attrGain,
             actionLabel: `GRINDOS: Completed ${presetMinutes}m ${preset.label}`,
@@ -902,6 +1095,10 @@ export default function App() {
       preferencesRef.current.xpBoostExpiresAt &&
         preferencesRef.current.xpBoostExpiresAt > Date.now()
     );
+    const hasTempCreditBoostNow = Boolean(
+      preferencesRef.current.creditBoostExpiresAt &&
+        preferencesRef.current.creditBoostExpiresAt > Date.now()
+    );
 
     const baseAmount = quest.xpReward + (bonus ? 25 : 0) + (allMainDone ? 50 : 0);
     const { earnedXP } = calculateEarnedXP({
@@ -911,7 +1108,12 @@ export default function App() {
       hasDoubleXpPass: profile.passes.doubleXp,
       hasTempXpBoost: hasTempBoost,
     });
-    const shardsEarned = tierConfig.shardReward + (bonus ? 5 : 0) + (allMainDone ? 20 : 0);
+    const baseCredits = tierConfig.creditReward + (bonus ? 5 : 0) + (allMainDone ? 20 : 0);
+    const creditsEarned = calculateEarnedCredits({
+      baseCredits,
+      hasCreditMintPass: profile.passes.creditMint,
+      hasTempCreditBoost: hasTempCreditBoostNow,
+    });
 
     const action = bonus
       ? `GRINDOS: ${quest.title} (Discipline Bonus)`
@@ -922,7 +1124,8 @@ export default function App() {
     const completedCount = quests.filter((q) => q.completed).length + 1;
     await applyProgressionDelta({
       xpDelta: earnedXP,
-      shardsDelta: shardsEarned,
+      creditsDelta: creditsEarned,
+      scaleCredits: false,
       attribute: quest.attribute || mapCategoryToAttribute(quest.category),
       attributeDelta: tierConfig.attributeGain + (bonus ? 1 : 0),
       actionLabel: allMainDone ? `${action} + Daily Sweep` : action,
@@ -935,7 +1138,7 @@ export default function App() {
         quest.tier === 'boss'
           ? {
               type: 'boss',
-              content: `Cleared Boss Quest: "${quest.title}" (+${earnedXP} XP · +${shardsEarned} Shards)!`,
+              content: `Cleared Boss Quest: "${quest.title}" (+${earnedXP} XP · +${creditsEarned} Credits)!`,
             }
           : undefined,
     });
@@ -969,10 +1172,10 @@ export default function App() {
 
   const handleCheckInHabit = async (habit: Habit) => {
     if (!user || !profile) return;
-    const today = getTodayIsoDate();
-    if (habit.lastCompletedDate === today) return;
-    const yesterday = getYesterdayIsoDate();
-    const nextHabitStreak = habit.lastCompletedDate === yesterday ? habit.streak + 1 : 1;
+    const todayStr = getTodayIsoDate();
+    if (habit.lastCompletedDate === todayStr) return;
+    const yesterdayStr = getYesterdayIsoDate();
+    const nextHabitStreak = habit.lastCompletedDate === yesterdayStr ? habit.streak + 1 : 1;
 
     const hasTempBoost = Boolean(
       preferencesRef.current.xpBoostExpiresAt &&
@@ -986,10 +1189,10 @@ export default function App() {
       hasTempXpBoost: hasTempBoost,
     });
 
-    await updateHabitCompletion(user.uid, habit.id, nextHabitStreak, today);
+    await updateHabitCompletion(user.uid, habit.id, nextHabitStreak, todayStr);
     await applyProgressionDelta({
       xpDelta: earnedXP,
-      shardsDelta: 10,
+      creditsDelta: 10,
       attribute: habit.attribute,
       attributeDelta: 1,
       actionLabel: `GRINDOS: Habit — ${habit.title}`,
@@ -1025,7 +1228,7 @@ export default function App() {
     });
     await applyProgressionDelta({
       xpDelta: earnedXP,
-      shardsDelta: presetMinutes >= 45 ? 40 : 20,
+      creditsDelta: presetMinutes >= 45 ? 40 : 20,
       attribute: focusAttribute,
       attributeDelta: preset.attrGain,
       actionLabel: `GRINDOS: ${presetMinutes}m ${preset.label}`,
@@ -1057,7 +1260,7 @@ export default function App() {
         {
           xp: profile.xp,
           streak: profile.streak,
-          shards: profile.shards,
+          grindCredits: profile.grindCredits,
           passes: profile.passes,
           stats: nextStats,
           questsCompleted: quests.filter((q) => q.completed).length,
@@ -1121,26 +1324,32 @@ export default function App() {
     return res;
   };
 
-  // Economy Handlers (F2P Shards & P2W Passes)
-  const handleBuyShardItem = async (
-    itemId: 'boost_30m' | 'boost_1h' | 'streak_shield' | 'mystery_crate' | 'respec_token'
+  // Economy Handlers (F2P Grind Credits & P2W Passes / Packs)
+  const handleBuyCreditItem = async (
+    itemId: F2PCreditItemId
   ): Promise<{ ok: boolean; message: string }> => {
     if (!user || !profile) return { ok: false, message: 'Sign in required.' };
-    const costs = {
+    const costs: Record<F2PCreditItemId, number> = {
       boost_30m: 120,
       boost_1h: 220,
+      credit_boost_1h: 160,
       streak_shield: 150,
+      skip_token_1: 190,
+      attr_tome_3: 240,
+      xp_catalyst_450: 200,
       mystery_crate: 180,
       respec_token: 250,
     };
     const cost = costs[itemId];
-    if (profile.shards < cost) {
-      return { ok: false, message: 'Insufficient Vortex Shards.' };
+    if (profile.grindCredits < cost) {
+      return { ok: false, message: 'Insufficient Grind Credits.' };
     }
 
     const currentPrefs = preferencesRef.current;
     let nextPrefs = { ...currentPrefs };
     let nextStats = { ...profile.stats };
+    let nextXp = profile.xp;
+    let xpGainedNow = 0;
     let extraTitles: string[] = [];
     let message = 'Purchase complete.';
 
@@ -1153,14 +1362,38 @@ export default function App() {
       nextPrefs.xpBoostExpiresAt = baseTime + addMs;
       message =
         itemId === 'boost_30m'
-          ? 'Activated 2x XP Boost for 30 minutes!'
-          : 'Activated 2x XP Boost for 1 hour!';
+          ? 'Activated 2x XP Overdrive for 30 minutes!'
+          : 'Activated 2x XP Overdrive for 1 hour!';
+    } else if (itemId === 'credit_boost_1h') {
+      const baseTime =
+        currentPrefs.creditBoostExpiresAt && currentPrefs.creditBoostExpiresAt > Date.now()
+          ? currentPrefs.creditBoostExpiresAt
+          : Date.now();
+      nextPrefs.creditBoostExpiresAt = baseTime + 60 * 60 * 1000;
+      message = 'Activated 2x Credit Surge for 1 hour!';
     } else if (itemId === 'streak_shield') {
       if (currentPrefs.streakShields >= 3) {
         return { ok: false, message: 'You already carry the maximum of 3 Streak Shields.' };
       }
       nextPrefs.streakShields = currentPrefs.streakShields + 1;
       message = 'Equipped +1 Streak Shield!';
+    } else if (itemId === 'skip_token_1') {
+      nextPrefs.questSkipTokens = currentPrefs.questSkipTokens + 1;
+      message = 'Unlocked +1 Quest Skip Token!';
+    } else if (itemId === 'attr_tome_3') {
+      nextPrefs.unspentAttributePoints = currentPrefs.unspentAttributePoints + 3;
+      message = 'Mastery Tome absorbed: +3 unspent Attribute Points added!';
+    } else if (itemId === 'xp_catalyst_450') {
+      xpGainedNow = 450;
+      nextXp = profile.xp + xpGainedNow;
+      const oldLvl = computeLevel(profile.xp);
+      const newLvl = computeLevel(nextXp);
+      const levelsGained = Math.max(0, newLvl - oldLvl);
+      nextPrefs.unspentAttributePoints = currentPrefs.unspentAttributePoints + levelsGained;
+      message =
+        levelsGained > 0
+          ? `XP Catalyst infused: +450 XP & reached Level ${newLvl}!`
+          : 'XP Catalyst infused: +450 XP added!';
     } else if (itemId === 'mystery_crate') {
       const rolledTitle = rollMysteryTitle(profile.titles || []);
       extraTitles = [rolledTitle];
@@ -1192,9 +1425,9 @@ export default function App() {
     await writeProgressionSync(
       user,
       {
-        xp: profile.xp,
+        xp: nextXp,
         streak: profile.streak,
-        shards: profile.shards - cost,
+        grindCredits: profile.grindCredits - cost,
         passes: profile.passes,
         stats: nextStats,
         questsCompleted: quests.filter((q) => q.completed).length,
@@ -1206,8 +1439,8 @@ export default function App() {
     );
     await recordActivityLog(user.uid, {
       action: `ARMORY: ${message}`,
-      xpGained: 0,
-      shardsGained: -cost,
+      xpGained: xpGainedNow,
+      creditsGained: -cost,
       source: 'shop',
     });
     return { ok: true, message };
@@ -1224,7 +1457,7 @@ export default function App() {
       {
         xp: profile.xp,
         streak: profile.streak,
-        shards: profile.shards,
+        grindCredits: profile.grindCredits,
         passes: nextPasses,
         stats: profile.stats,
         questsCompleted: quests.filter((q) => q.completed).length,
@@ -1235,34 +1468,91 @@ export default function App() {
     );
   };
 
-  const handleBuyBundle = async (bundleId: 'xp_pack_1000' | 'skip_pack_2') => {
-    if (!user || !profile) return;
+  const handleBuyBundle = async (bundleId: P2WBundleId): Promise<string> => {
+    if (!user || !profile) return 'Sign in required.';
     if (bundleId === 'xp_pack_1000') {
       await applyProgressionDelta({
         xpDelta: 1000,
-        shardsDelta: 50,
-        actionLabel: 'ARMORY: Claimed XP Bundle (+1,000 XP · +50 Shards)',
+        creditsDelta: 100,
+        scaleCredits: false,
+        actionLabel: 'ARMORY: Claimed Apex XP Surge (+1,000 XP · +100 Credits)',
         source: 'shop',
       });
-    } else {
+      return 'Claimed Apex XP Surge (+1,000 XP & +100 Grind Credits)!';
+    }
+    if (bundleId === 'xp_pack_3500') {
+      await applyProgressionDelta({
+        xpDelta: 3500,
+        creditsDelta: 250,
+        scaleCredits: false,
+        actionLabel: 'ARMORY: Claimed Overlord XP Vault (+3,500 XP · +250 Credits)',
+        source: 'shop',
+      });
+      return 'Claimed Overlord XP Vault (+3,500 XP & +250 Grind Credits)!';
+    }
+    if (bundleId === 'skip_pack_3') {
       const nextPrefs: GrindOSPreferences = {
         ...preferencesRef.current,
-        questSkipTokens: preferencesRef.current.questSkipTokens + 2,
+        questSkipTokens: preferencesRef.current.questSkipTokens + 3,
       };
       preferencesRef.current = nextPrefs;
       setPreferences(nextPrefs);
       await savePreferences(user.uid, nextPrefs);
       await recordActivityLog(user.uid, {
-        action: 'ARMORY: Claimed Quest Skip Pack (+2 Skip Tokens)',
+        action: 'ARMORY: Claimed Quest Skip Pack (+3 Skip Tokens)',
         xpGained: 0,
         source: 'shop',
       });
+      return 'Claimed Quest Skip Pack (+3 Skip Tokens)!';
     }
+
+    // attr_pack_5
+    const currentPrefs = preferencesRef.current;
+    const nextShields = Math.min(3, currentPrefs.streakShields + 2);
+    const nextPrefs: GrindOSPreferences = {
+      ...currentPrefs,
+      unspentAttributePoints: currentPrefs.unspentAttributePoints + 5,
+      streakShields: nextShields,
+    };
+    preferencesRef.current = nextPrefs;
+    setPreferences(nextPrefs);
+    await savePreferences(user.uid, nextPrefs);
+    await applyProgressionDelta({
+      xpDelta: 0,
+      creditsDelta: 100,
+      scaleCredits: false,
+      actionLabel: 'ARMORY: Claimed Grandmaster Attribute Kit (+5 Attr Pts · +100 Credits)',
+      source: 'shop',
+    });
+    return 'Claimed Grandmaster Attribute Kit (+5 Attribute Points, Shields topped up, +100 Credits)!';
   };
 
   const handleUpdateVipAura = async (aura: GrindOSPreferences['vipAura']) => {
     const nextPrefs = { ...preferencesRef.current, vipAura: aura };
     await handleSavePreferences(nextPrefs);
+  };
+
+  const handleClaimVipTitle = async (title: string) => {
+    if (!user || !profile || !profile.passes?.vip) return;
+    const nextPrefs = { ...preferencesRef.current, activeTitle: title };
+    preferencesRef.current = nextPrefs;
+    setPreferences(nextPrefs);
+    await savePreferences(user.uid, nextPrefs);
+    await writeProgressionSync(
+      user,
+      {
+        xp: profile.xp,
+        streak: profile.streak,
+        grindCredits: profile.grindCredits,
+        passes: profile.passes,
+        stats: profile.stats,
+        questsCompleted: quests.filter((q) => q.completed).length,
+        bossQuestsCompleted: nextPrefs.bossQuestsCompleted,
+        focusCyclesCompleted: nextPrefs.focusCyclesCompleted,
+        extraTitles: [title],
+      },
+      profile
+    );
   };
 
   // Social & Bridge Handlers
@@ -1324,7 +1614,7 @@ export default function App() {
     category: CoreAttributeKey;
     durationDays: number;
     rewardXp: number;
-    rewardShards: number;
+    rewardCredits: number;
     mode: 'Squad' | '1v1';
     isPrivate?: boolean;
   }) => {
@@ -1403,7 +1693,7 @@ export default function App() {
       sourceApp: input.sourceApp,
       category: input.category,
       baseXp: input.baseXp,
-      shards: Math.max(15, Math.round(input.baseXp * 0.15)),
+      grindCredits: Math.max(15, Math.round(input.baseXp * 0.15)),
       label: input.label,
       createdAt: Date.now(),
     });
@@ -1429,233 +1719,90 @@ export default function App() {
     }
   };
 
-  const handleDownloadLogo = () => {
-    const svgData = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#3b82f6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polygon points='13 2 3 14 12 14 11 22 21 10 12 10 13 2'></polygon></svg>`;
-    const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d');
-    const img = new Image();
-    canvas.width = 1024;
-    canvas.height = 1024;
-    const svgBlob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(svgBlob);
-    img.onload = () => {
-      if (ctx) {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, 1024, 1024);
-        const pngUrl = canvas.toDataURL('image/png');
-        const link = document.createElement('a');
-        link.href = pngUrl;
-        link.download = 'grindos-logo.png';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        URL.revokeObjectURL(url);
-      }
+  const today = getTodayIsoDate();
+
+  const hasTempXpBoost = Boolean(
+    preferences.xpBoostExpiresAt && preferences.xpBoostExpiresAt > Date.now()
+  );
+  const hasTempCreditBoost = Boolean(
+    preferences.creditBoostExpiresAt && preferences.creditBoostExpiresAt > Date.now()
+  );
+
+  const mergedPublicProfiles = useMemo(() => {
+    if (!profile) return publicProfiles;
+    const selfCard: PublicProfile = {
+      uid: profile.uid,
+      displayName: profile.displayName || 'Operative',
+      photoURL: profile.photoURL,
+      rank: profile.rank,
+      activeTitle: preferences.activeTitle || profile.rank,
+      titles: profile.titles || [profile.rank],
+      level: profile.level,
+      xp: profile.xp,
+      streak: profile.streak,
+      achievements: profile.achievements,
+      stats: profile.stats,
+      appsUsed: profile.appsUsed || ['GrindOS'],
+      isPassHolder: hasAnyPass(profile.passes),
+      hasVip: Boolean(profile.passes.vip),
+      vipAura: preferences.vipAura,
+      bio: preferences.bio,
     };
-    img.src = url;
-  };
+    const others = publicProfiles.filter((p) => p.uid !== profile.uid);
+    return [selfCard, ...others];
+  }, [profile, preferences, publicProfiles]);
 
-  const CallbackHandler = () => {
-    const [searchParams] = useSearchParams();
-    const authToken =
-      searchParams.get('auth_token') ||
-      searchParams.get('token') ||
-      searchParams.get('custom_token');
-    const passportId = searchParams.get('passport_id');
-    const errorParam = searchParams.get('error');
-    const errorDesc = searchParams.get('error_description');
-    const cancelledParam = searchParams.get('cancelled') || searchParams.get('canceled');
-    const statusParam = searchParams.get('status');
-    const processedRef = useRef<string | null>(null);
+  const radarData = useMemo(() => {
+    if (!profile) return [];
+    return CORE_ATTRIBUTES.map((attr) => ({
+      key: attr.key,
+      subject: attr.label,
+      A: Math.min(100, profile.stats[attr.key] || 0),
+      raw: profile.stats[attr.key] || 0,
+      fullMark: 100,
+    }));
+  }, [profile]);
 
-    useEffect(() => {
-      const key = `${passportId ?? ''}:${authToken ?? ''}:${errorParam ?? ''}:${cancelledParam ?? ''}:${statusParam ?? ''}`;
-      if (processedRef.current === key) return;
-      processedRef.current = key;
+  const levelProgress = useMemo(
+    () => computeLevelProgress(profile?.xp || 0),
+    [profile?.xp]
+  );
 
-      let active = true;
+  const currentSector = useMemo(
+    () => getSectorTierForLevel(profile?.level || 1),
+    [profile?.level]
+  );
 
-      const processCallback = async () => {
-        if (
-          cancelledParam === 'true' ||
-          statusParam === 'cancelled' ||
-          errorParam === 'access_denied'
-        ) {
-          if (active) {
-            setSystemError('Passport sign-in was cancelled. You can return to Passport anytime.');
-            navigate('/', { replace: true });
-          }
-          return;
-        }
+  const rankProgress = useMemo(
+    () =>
+      computeNextRankProgress(
+        profile?.level || 1,
+        profile?.xp || 0,
+        profile?.rank || 'Novice'
+      ),
+    [profile?.level, profile?.xp, profile?.rank]
+  );
 
-        if (errorParam) {
-          if (active) {
-            setSystemError(`Passport authentication error: ${errorDesc || errorParam}`);
-            navigate('/', { replace: true });
-          }
-          return;
-        }
+  const streakBonusPercent = Math.min(50, (profile?.streak || 0) * 5);
 
-        if (authToken) {
-          try {
-            setLoading(true);
-            const credential = await signInWithCustomToken(auth, authToken);
+  const xpToday = useMemo(() => {
+    const todayStr = new Date().toDateString();
+    return activities.reduce((acc, curr) => {
+      let d: Date | null = null;
+      if (typeof curr.timestamp === 'number') d = new Date(curr.timestamp);
+      else if (
+        curr.timestamp &&
+        typeof (curr.timestamp as { toDate?: () => Date }).toDate === 'function'
+      ) {
+        d = (curr.timestamp as { toDate: () => Date }).toDate();
+      }
+      return d && d.toDateString() === todayStr && curr.xpGained > 0
+        ? acc + curr.xpGained
+        : acc;
+    }, 0);
+  }, [activities]);
 
-            if (passportId && credential.user.uid !== passportId) {
-              await signOut(auth);
-              throw new Error(
-                'Passport identity mismatch: callback UID does not match verified session.'
-              );
-            }
-
-            if (active) {
-              setSystemError(null);
-              navigate('/', { replace: true });
-            }
-          } catch (err: any) {
-            console.error('Passport Auth Failed:', err);
-            if (active) {
-              const code = err?.code || '';
-              const detail =
-                code === 'auth/invalid-custom-token' ||
-                code === 'auth/custom-token-mismatch'
-                  ? 'Passport token is invalid or expired. Please sign in through Passport again.'
-                  : err?.message || 'Unable to verify Passport authentication.';
-              setSystemError(`Passport authentication failed: ${detail}`);
-              setLoading(false);
-              navigate('/', { replace: true });
-            }
-          }
-          return;
-        }
-
-        await auth.authStateReady();
-        if (!active) return;
-
-        if (auth.currentUser) {
-          if (passportId && auth.currentUser.uid !== passportId) {
-            await signOut(auth);
-            setSystemError(
-              'Passport identity mismatch: signed-in session does not match callback UID.'
-            );
-          } else {
-            setSystemError(null);
-          }
-          navigate('/', { replace: true });
-          return;
-        }
-
-        setSystemError(
-          passportId
-            ? 'Invalid Passport callback state: missing verified authentication token.'
-            : 'Invalid callback access: no verified Passport session was provided.'
-        );
-        navigate('/', { replace: true });
-      };
-
-      processCallback();
-      return () => {
-        active = false;
-      };
-    }, [authToken, passportId, errorParam, errorDesc, cancelledParam, statusParam]);
-
-    return (
-      <div className="min-h-screen bg-black flex flex-col items-center justify-center gap-6 p-6">
-        <div className="relative">
-          <motion.div
-            animate={{ rotate: 360 }}
-            transition={{ duration: 1, repeat: Infinity, ease: 'linear' }}
-            className="w-16 h-16 border-4 border-indigo-500 border-t-transparent rounded-full"
-          />
-          <Shield className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-6 h-6 text-indigo-500 animate-pulse" />
-        </div>
-        <p className="text-zinc-500 font-mono text-[10px] animate-pulse uppercase tracking-[0.2em]">
-          Validating Passport Credentials...
-        </p>
-      </div>
-    );
-  };
-
-  const DashboardContent = () => {
-    const today = getTodayIsoDate();
-
-    const hasTempXpBoost = Boolean(
-      preferences.xpBoostExpiresAt && preferences.xpBoostExpiresAt > Date.now()
-    );
-
-    const mergedPublicProfiles = useMemo(() => {
-      if (!profile) return publicProfiles;
-      const selfCard: PublicProfile = {
-        uid: profile.uid,
-        displayName: profile.displayName || 'Operative',
-        photoURL: profile.photoURL,
-        rank: profile.rank,
-        activeTitle: preferences.activeTitle || profile.rank,
-        titles: profile.titles || [profile.rank],
-        level: profile.level,
-        xp: profile.xp,
-        streak: profile.streak,
-        achievements: profile.achievements,
-        stats: profile.stats,
-        appsUsed: profile.appsUsed || ['GrindOS'],
-        isPassHolder: hasAnyPass(profile.passes),
-        hasVip: Boolean(profile.passes.vip),
-        vipAura: preferences.vipAura,
-        bio: preferences.bio,
-      };
-      const others = publicProfiles.filter((p) => p.uid !== profile.uid);
-      return [selfCard, ...others];
-    }, [profile, preferences, publicProfiles]);
-
-    const radarData = useMemo(() => {
-      if (!profile) return [];
-      return CORE_ATTRIBUTES.map((attr) => ({
-        key: attr.key,
-        subject: attr.label,
-        A: Math.min(100, profile.stats[attr.key] || 0),
-        raw: profile.stats[attr.key] || 0,
-        fullMark: 100,
-      }));
-    }, [profile]);
-
-    const levelProgress = useMemo(
-      () => computeLevelProgress(profile?.xp || 0),
-      [profile?.xp]
-    );
-
-    const currentSector = useMemo(
-      () => getSectorTierForLevel(profile?.level || 1),
-      [profile?.level]
-    );
-
-    const rankProgress = useMemo(
-      () =>
-        computeNextRankProgress(
-          profile?.level || 1,
-          profile?.xp || 0,
-          profile?.rank || 'Novice'
-        ),
-      [profile?.level, profile?.xp, profile?.rank]
-    );
-
-    const streakBonusPercent = Math.min(50, (profile?.streak || 0) * 5);
-
-    const xpToday = useMemo(() => {
-      const todayStr = new Date().toDateString();
-      return activities.reduce((acc, curr) => {
-        let d: Date | null = null;
-        if (typeof curr.timestamp === 'number') d = new Date(curr.timestamp);
-        else if (
-          curr.timestamp &&
-          typeof (curr.timestamp as { toDate?: () => Date }).toDate === 'function'
-        ) {
-          d = (curr.timestamp as { toDate: () => Date }).toDate();
-        }
-        return d && d.toDateString() === todayStr && curr.xpGained > 0
-          ? acc + curr.xpGained
-          : acc;
-      }, 0);
-    }, [activities]);
+  const renderDashboard = () => {
 
     if (systemError) {
       return (
@@ -1714,7 +1861,7 @@ export default function App() {
 
     if (!user) {
       return (
-        <div className="min-h-screen bg-black text-white selection:bg-blue-500/30 overflow-x-hidden">
+        <div className="min-h-screen bg-black text-white selection:bg-blue-500/30 overflow-x-clip">
           {/* Navigation */}
           <nav className="fixed top-0 w-full z-50 bg-black/50 backdrop-blur-xl border-b border-white/5 px-6 py-4">
             <div className="max-w-7xl mx-auto flex justify-between items-center">
@@ -1745,8 +1892,8 @@ export default function App() {
           {/* Hero Section */}
           <section className="relative pt-32 pb-20 px-6 overflow-hidden">
             <div className="absolute top-0 left-1/2 -translate-x-1/2 w-full h-full pointer-events-none">
-              <div className="absolute top-[-10%] left-[-10%] w-[50%] h-[50%] bg-blue-600/10 blur-[120px] rounded-full animate-pulse" />
-              <div className="absolute bottom-[-10%] right-[-10%] w-[50%] h-[50%] bg-purple-600/10 blur-[120px] rounded-full animate-pulse" />
+              <div className="absolute top-[-10%] left-[-10%] w-[50%] h-[50%] bg-blue-600/10 blur-[120px] rounded-full" />
+              <div className="absolute bottom-[-10%] right-[-10%] w-[50%] h-[50%] bg-purple-600/10 blur-[120px] rounded-full" />
             </div>
 
             <div className="max-w-7xl mx-auto relative z-10">
@@ -1780,7 +1927,7 @@ export default function App() {
                   className="max-w-2xl text-zinc-400 text-lg md:text-xl leading-relaxed mb-12"
                 >
                   GrindOS is the social progression engine of the StarVortexAI ecosystem.
-                  Clear quests, earn Vortex Shards, climb the live Leaderboard, and sync XP across connected apps.
+                  Clear quests, earn Grind Credits, climb the live Leaderboard, and sync XP across connected apps.
                 </motion.p>
 
                 <motion.div
@@ -1821,7 +1968,7 @@ export default function App() {
                   {
                     icon: <Target className="w-8 h-8 text-blue-500" />,
                     title: 'Quest Orchestration',
-                    desc: 'Turn daily work and boss goals into RPG quests with real-time XP and Vortex Shard rewards.',
+                    desc: 'Turn daily work and boss goals into RPG quests with real-time XP and Grind Credit rewards.',
                   },
                   {
                     icon: <Users className="w-8 h-8 text-purple-500" />,
@@ -1839,9 +1986,9 @@ export default function App() {
                     desc: 'Sync XP events from FireInk, Chronos, and ExplainerX directly into your GrindOS Level and Attributes.',
                   },
                   {
-                    icon: <Sparkles className="w-8 h-8 text-amber-400" />,
-                    title: 'F2P Shards & Armory',
-                    desc: 'Earn Vortex Shards through pure effort to unlock XP Boosts, Streak Shields, Mystery Titles, and Respecs.',
+                    icon: <Coins className="w-8 h-8 text-emerald-400" />,
+                    title: 'F2P Credits & Armory',
+                    desc: 'Earn Grind Credits through pure effort to unlock XP Overdrives, Streak Shields, Skip Tokens, Tomes, and Respecs.',
                   },
                   {
                     icon: <Trophy className="w-8 h-8 text-pink-500" />,
@@ -1951,8 +2098,8 @@ export default function App() {
     ];
 
     return (
-      <div className="min-h-screen bg-black text-zinc-100 font-sans selection:bg-blue-500/30 overflow-x-hidden">
-        <header className="sticky top-0 z-50 bg-black/80 backdrop-blur-md border-b border-zinc-900 px-4 py-3 text-zinc-100">
+      <div className="min-h-screen bg-black text-zinc-100 font-sans selection:bg-blue-500/30 overflow-x-clip">
+        <header className="sticky top-0 z-50 bg-black/85 backdrop-blur-md border-b border-zinc-900 px-4 py-3 text-zinc-100">
           <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 shrink-0">
               <Zap className="w-6 h-6 text-blue-500" />
@@ -1981,11 +2128,11 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('armory')}
-                title="Open Armory"
-                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-amber-500/40 text-xs font-mono text-amber-300 transition-colors whitespace-nowrap"
+                title="Open Armory (Grind Credits)"
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-emerald-500/40 text-xs font-mono text-emerald-300 transition-colors whitespace-nowrap"
               >
-                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                <span className="tabular-nums font-bold">{profile.shards.toLocaleString()}</span>
+                <Coins className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="tabular-nums font-bold">{profile.grindCredits.toLocaleString()}</span>
               </button>
 
               <button
@@ -2013,14 +2160,6 @@ export default function App() {
                 </span>
               </button>
 
-              <button
-                type="button"
-                onClick={handleDownloadLogo}
-                title="Download Logo"
-                className="p-2 hover:bg-zinc-900 rounded-lg transition-colors text-zinc-500 hover:text-blue-500"
-              >
-                <Download className="w-4 h-4" />
-              </button>
               <button
                 type="button"
                 onClick={handleLogout}
@@ -2118,8 +2257,8 @@ export default function App() {
                     </span>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-amber-300 tabular-nums">
-                        Shards: {profile.shards.toLocaleString()}
+                      <span className="text-emerald-300 tabular-nums">
+                        Credits: {profile.grindCredits.toLocaleString()}
                       </span>
                       {preferences.questSkipTokens > 0 && (
                         <span className="text-indigo-300 tabular-nums">
@@ -2155,9 +2294,9 @@ export default function App() {
                       <p className="text-2xl font-bold text-white tabular-nums">+{xpToday}</p>
                     </div>
                     <div className="space-y-1">
-                      <p className="text-[10px] font-mono text-zinc-500 uppercase">Vortex Shards</p>
-                      <p className="text-2xl font-bold text-amber-300 tabular-nums">
-                        {profile.shards.toLocaleString()}
+                      <p className="text-[10px] font-mono text-zinc-500 uppercase">Grind Credits</p>
+                      <p className="text-2xl font-bold text-emerald-400 tabular-nums">
+                        {profile.grindCredits.toLocaleString()}
                       </p>
                     </div>
                     <div className="space-y-1">
@@ -2202,11 +2341,10 @@ export default function App() {
                         .slice()
                         .sort((a, b) => Number(a.completed) - Number(b.completed))
                         .map((quest) => (
-                          <motion.div
-                            layout
+                          <div
                             key={quest.id}
                             className={cn(
-                              'group flex items-center justify-between p-4 rounded-xl border transition-all',
+                              'group flex items-center justify-between p-4 rounded-xl border transition-colors',
                               quest.completed
                                 ? 'bg-zinc-950/50 border-zinc-900 opacity-50'
                                 : 'bg-zinc-900/30 border-zinc-800 hover:border-zinc-700 hover:bg-zinc-900/50'
@@ -2289,8 +2427,13 @@ export default function App() {
                                     {QUEST_TIERS[quest.tier || 'daily'].shortLabel}
                                   </span>
                                   <span className="text-[10px] font-mono text-zinc-500 uppercase">
-                                    +{QUEST_TIERS[quest.tier || 'daily'].shardReward} Shards ·{' '}
-                                    {quest.attribute}
+                                    +
+                                    {calculateEarnedCredits({
+                                      baseCredits: QUEST_TIERS[quest.tier || 'daily'].creditReward,
+                                      hasCreditMintPass: profile.passes.creditMint,
+                                      hasTempCreditBoost,
+                                    })}{' '}
+                                    Credits · {quest.attribute}
                                   </span>
                                 </div>
                               </div>
@@ -2354,7 +2497,7 @@ export default function App() {
                                 <CheckCircle2 className="w-5 h-5 text-emerald-500" />
                               </div>
                             )}
-                          </motion.div>
+                          </div>
                         ))}
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2573,7 +2716,7 @@ export default function App() {
                       </div>
                     )}
                     <div className="h-64 w-full">
-                      <ResponsiveContainer width="100%" height="100%">
+                      <ResponsiveContainer width="100%" height={256} minWidth={180}>
                         <RadarChart cx="50%" cy="50%" outerRadius="80%" data={radarData}>
                           <PolarGrid stroke="#27272a" />
                           <PolarAngleAxis
@@ -2586,6 +2729,7 @@ export default function App() {
                             stroke="#3b82f6"
                             fill="#3b82f6"
                             fillOpacity={0.3}
+                            isAnimationActive={false}
                           />
                         </RadarChart>
                       </ResponsiveContainer>
@@ -2703,10 +2847,11 @@ export default function App() {
             <ArmoryTab
               profile={profile}
               preferences={preferences}
-              onBuyShardItem={handleBuyShardItem}
+              onBuyCreditItem={handleBuyCreditItem}
               onTogglePass={handleTogglePass}
               onBuyBundle={handleBuyBundle}
               onUpdateVipAura={handleUpdateVipAura}
+              onClaimVipTitle={handleClaimVipTitle}
             />
           )}
 
@@ -2766,7 +2911,7 @@ export default function App() {
           )}
         </AnimatePresence>
 
-        {/* XP & Shard Floating Feedback */}
+        {/* XP & Credit Floating Feedback */}
         <AnimatePresence>
           {xpFeedback && (
             <motion.div
@@ -2784,9 +2929,9 @@ export default function App() {
               >
                 {xpFeedback.amount >= 0 ? `+${xpFeedback.amount}` : xpFeedback.amount} XP
               </span>
-              {xpFeedback.shards && xpFeedback.shards > 0 && (
-                <span className="font-mono text-xs font-bold text-amber-300 tabular-nums">
-                  +{xpFeedback.shards} SHARDS
+              {xpFeedback.credits && xpFeedback.credits > 0 && (
+                <span className="font-mono text-xs font-bold text-emerald-300 tabular-nums">
+                  +{xpFeedback.credits} CREDITS
                 </span>
               )}
             </motion.div>
@@ -2964,7 +3109,13 @@ export default function App() {
                           hasTempXpBoost,
                         }).earnedXP
                       }{' '}
-                      XP · +{QUEST_TIERS[newQuest.tier].shardReward} Shards
+                      XP · +
+                      {calculateEarnedCredits({
+                        baseCredits: QUEST_TIERS[newQuest.tier].creditReward,
+                        hasCreditMintPass: profile.passes.creditMint,
+                        hasTempCreditBoost,
+                      })}{' '}
+                      Credits
                     </span>
                   </div>
                   <div className="space-y-2">
@@ -3234,9 +3385,25 @@ export default function App() {
 
   return (
     <Routes>
-      <Route path="/passport-login-success" element={<CallbackHandler />} />
-      <Route path="/callback" element={<CallbackHandler />} />
-      <Route path="/" element={<DashboardContent />} />
+      <Route
+        path="/passport-login-success"
+        element={
+          <PassportCallbackHandler
+            onError={setSystemError}
+            onLoadingChange={setLoading}
+          />
+        }
+      />
+      <Route
+        path="/callback"
+        element={
+          <PassportCallbackHandler
+            onError={setSystemError}
+            onLoadingChange={setLoading}
+          />
+        }
+      />
+      <Route path="/" element={renderDashboard()} />
       <Route
         path="*"
         element={

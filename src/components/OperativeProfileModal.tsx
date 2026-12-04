@@ -28,6 +28,7 @@ const AURA_STYLES: Record<string, string> = {
   emerald: 'border-emerald-500/70 shadow-[0_0_30px_rgba(16,185,129,0.35)]',
   amber: 'border-amber-500/70 shadow-[0_0_30px_rgba(245,158,11,0.35)]',
   rose: 'border-rose-500/70 shadow-[0_0_30px_rgba(244,63,94,0.35)]',
+  cyan: 'border-cyan-500/70 shadow-[0_0_30px_rgba(6,182,212,0.35)]',
 };
 
 export function OperativeProfileModal({
@@ -181,8 +182,8 @@ export function OperativeProfileModal({
 
         {/* 5 Core Attributes */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
-          <div className="h-52 w-full">
-            <ResponsiveContainer width="100%" height="100%">
+          <div className="h-52 w-full min-w-0">
+            <ResponsiveContainer width="100%" height={208} minWidth={180}>
               <RadarChart cx="50%" cy="50%" outerRadius="78%" data={radarData}>
                 <PolarGrid stroke="#27272a" />
                 <PolarAngleAxis dataKey="subject" tick={{ fill: '#71717a', fontSize: 10 }} />
@@ -192,6 +193,7 @@ export function OperativeProfileModal({
                   stroke="#3b82f6"
                   fill="#3b82f6"
                   fillOpacity={0.35}
+                  isAnimationActive={false}
                 />
               </RadarChart>
             </ResponsiveContainer>
@@ -206,7 +208,7 @@ export function OperativeProfileModal({
                 </div>
                 <div className="h-1.5 w-full bg-zinc-900 rounded-full overflow-hidden">
                   <div
-                    style={{ width: `${Math.min(100, stat.raw * 2)}%` }}
+                    style={{ width: `${Math.min(100, stat.raw)}%` }}
                     className="h-full bg-blue-500"
                   />
                 </div>

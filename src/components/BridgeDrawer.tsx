@@ -42,11 +42,11 @@ export function BridgeDrawer({
   sourceApp: "${targetApp}",
   category: "creation", // "knowledge" | "skill" | "relationships" | "creation" | "discipline"
   baseXp: 150,
-  shards: 25,
+  grindCredits: 25,
   label: "Completed milestone in ${targetApp}",
   createdAt: Date.now()
 }
-Always include uid and email on /users/\${uid} merge writes. GrindOS listens in real time, applies Sector/Streak/Pass multipliers, updates XP/Level/Rank/Stats/Shards, and clears externalXpQueue automatically.`;
+Always include uid and email on /users/\${uid} merge writes. GrindOS listens in real time, applies Sector/Streak/Pass multipliers, updates XP/Level/Rank/Stats/Grind Credits, and clears externalXpQueue automatically.`;
 
   const handleCopyPrompt = async () => {
     try {

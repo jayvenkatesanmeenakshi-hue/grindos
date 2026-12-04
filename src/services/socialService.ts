@@ -40,7 +40,7 @@ const DEFAULT_ECOSYSTEM_CHALLENGES: ChallengeItem[] = [
     category: 'knowledge',
     durationDays: 7,
     rewardXp: 500,
-    rewardShards: 120,
+    rewardCredits: 120,
     mode: 'Squad',
     participants: [],
     createdAt: 1700000000000,
@@ -52,7 +52,7 @@ const DEFAULT_ECOSYSTEM_CHALLENGES: ChallengeItem[] = [
     category: 'skill',
     durationDays: 5,
     rewardXp: 350,
-    rewardShards: 85,
+    rewardCredits: 85,
     mode: 'Squad',
     participants: [],
     createdAt: 1700000000001,
@@ -64,7 +64,7 @@ const DEFAULT_ECOSYSTEM_CHALLENGES: ChallengeItem[] = [
     category: 'creation',
     durationDays: 7,
     rewardXp: 750,
-    rewardShards: 180,
+    rewardCredits: 180,
     mode: '1v1',
     participants: [],
     createdAt: 1700000000002,
@@ -126,6 +126,7 @@ export function subscribePublicProfiles(
             data.vipAura === 'emerald' ||
             data.vipAura === 'amber' ||
             data.vipAura === 'rose' ||
+            data.vipAura === 'cyan' ||
             data.vipAura === 'indigo'
               ? data.vipAura
               : 'indigo',
@@ -166,7 +167,12 @@ export function subscribeNeuralFeed(
           attribute: data.attribute as CoreAttributeKey | undefined,
           content: String(data.content || ''),
           xpDelta: typeof data.xpDelta === 'number' ? data.xpDelta : undefined,
-          shardsDelta: typeof data.shardsDelta === 'number' ? data.shardsDelta : undefined,
+          creditsDelta:
+            typeof data.creditsDelta === 'number'
+              ? data.creditsDelta
+              : typeof data.shardsDelta === 'number'
+                ? data.shardsDelta
+                : undefined,
           sourceApp: typeof data.sourceApp === 'string' ? data.sourceApp : undefined,
           reactionCounts: {
             boost: Number(data.reactionCounts?.boost || 0),
@@ -194,7 +200,7 @@ export async function publishFeedPost(
     content: string;
     attribute?: CoreAttributeKey;
     xpDelta?: number;
-    shardsDelta?: number;
+    creditsDelta?: number;
     sourceApp?: string;
   }
 ): Promise<FeedPost> {
@@ -213,7 +219,7 @@ export async function publishFeedPost(
     attribute: input.attribute,
     content: cleanContent,
     xpDelta: input.xpDelta,
-    shardsDelta: input.shardsDelta,
+    creditsDelta: input.creditsDelta,
     sourceApp: input.sourceApp,
     reactionCounts: { boost: 0, fire: 0, gg: 0 },
     commentCount: 0,
@@ -395,7 +401,7 @@ export function subscribeChallenges(
           category: (data.category as CoreAttributeKey) || 'discipline',
           durationDays: Number(data.durationDays || 7),
           rewardXp: Number(data.rewardXp || 300),
-          rewardShards: Number(data.rewardShards || 80),
+          rewardCredits: Number(data.rewardCredits ?? data.rewardShards ?? 80),
           mode: data.mode === '1v1' ? '1v1' : 'Squad',
           isPrivate: Boolean(data.isPrivate),
           creatorUid: typeof data.creatorUid === 'string' ? data.creatorUid : undefined,
@@ -408,7 +414,16 @@ export function subscribeChallenges(
       onData(list);
     },
     () => {
-      onData(readLocal<ChallengeItem[]>(LOCAL_CHALLENGES_KEY, DEFAULT_ECOSYSTEM_CHALLENGES));
+      const localList = readLocal<ChallengeItem[]>(LOCAL_CHALLENGES_KEY, DEFAULT_ECOSYSTEM_CHALLENGES).map(
+        (c) => ({
+          ...c,
+          rewardCredits:
+            typeof c.rewardCredits === 'number'
+              ? c.rewardCredits
+              : Number((c as { rewardShards?: number }).rewardShards ?? 80),
+        })
+      );
+      onData(localList);
     }
   );
 }
@@ -448,7 +463,7 @@ export async function createChallengeItem(
     category: CoreAttributeKey;
     durationDays: number;
     rewardXp: number;
-    rewardShards: number;
+    rewardCredits: number;
     mode: 'Squad' | '1v1';
     isPrivate?: boolean;
   }
@@ -460,7 +475,7 @@ export async function createChallengeItem(
     category: input.category,
     durationDays: Math.max(1, Math.min(30, input.durationDays)),
     rewardXp: Math.max(100, Math.min(2000, input.rewardXp)),
-    rewardShards: Math.max(25, Math.min(500, input.rewardShards)),
+    rewardCredits: Math.max(25, Math.min(500, input.rewardCredits)),
     mode: input.mode,
     isPrivate: Boolean(input.isPrivate),
     creatorUid: profile.uid,

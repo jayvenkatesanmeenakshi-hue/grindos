@@ -18,6 +18,7 @@ export type QuestTier = 'daily' | 'focus' | 'boss';
 export interface PassFlags {
   doubleXp: boolean;
   statSurge: boolean;
+  creditMint: boolean;
   vip: boolean;
 }
 
@@ -26,6 +27,7 @@ export interface ExternalXpEvent {
   sourceApp: string;
   category: CoreAttributeKey;
   baseXp: number;
+  grindCredits?: number;
   shards?: number;
   label: string;
   createdAt: number;
@@ -45,11 +47,13 @@ export interface EcosystemUserDoc {
   rank: string;
   titles?: string[];
   achievements: number;
-  shards: number;
+  grindCredits: number;
   passes: PassFlags;
   externalXpQueue?: ExternalXpEvent[];
   stats: CoreStats;
 }
+
+export type VipAuraColor = 'indigo' | 'emerald' | 'amber' | 'rose' | 'cyan';
 
 export interface PublicProfile {
   uid: string;
@@ -66,7 +70,7 @@ export interface PublicProfile {
   appsUsed: string[];
   isPassHolder: boolean;
   hasVip: boolean;
-  vipAura?: 'indigo' | 'emerald' | 'amber' | 'rose';
+  vipAura?: VipAuraColor;
   bio: string;
   updatedAt?: unknown;
 }
@@ -100,7 +104,7 @@ export interface ActivityLog {
   action: string;
   attribute?: CoreAttributeKey;
   xpGained: number;
-  shardsGained?: number;
+  creditsGained?: number;
   source: 'quest' | 'habit' | 'focus' | 'penalty' | 'ecosystem' | 'bridge' | 'shop';
   timestamp: unknown;
 }
@@ -118,10 +122,11 @@ export interface GrindOSPreferences {
   bossQuestsCompleted: number;
   focusCyclesCompleted: number;
   xpBoostExpiresAt: number | null;
+  creditBoostExpiresAt: number | null;
   questSkipTokens: number;
   following: string[];
   processedBridgeIds: string[];
-  vipAura: 'indigo' | 'emerald' | 'amber' | 'rose';
+  vipAura: VipAuraColor;
 }
 
 export type ReactionType = 'boost' | 'fire' | 'gg';
@@ -142,7 +147,7 @@ export interface FeedPost {
   attribute?: CoreAttributeKey;
   content: string;
   xpDelta?: number;
-  shardsDelta?: number;
+  creditsDelta?: number;
   sourceApp?: string;
   reactionCounts: {
     boost: number;
@@ -170,7 +175,7 @@ export interface ChallengeItem {
   category: CoreAttributeKey;
   durationDays: number;
   rewardXp: number;
-  rewardShards: number;
+  rewardCredits: number;
   mode: 'Squad' | '1v1';
   isPrivate?: boolean;
   creatorUid?: string;

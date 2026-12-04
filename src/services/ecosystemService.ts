@@ -40,6 +40,7 @@ export const DEFAULT_PREFS: GrindOSPreferences = {
   bossQuestsCompleted: 0,
   focusCyclesCompleted: 0,
   xpBoostExpiresAt: null,
+  creditBoostExpiresAt: null,
   questSkipTokens: 0,
   following: [],
   processedBridgeIds: [],
@@ -59,7 +60,7 @@ export function buildUserContractPayload(
   next: {
     xp: number;
     streak: number;
-    shards: number;
+    grindCredits: number;
     passes: PassFlags;
     stats: CoreStats;
     questsCompleted?: number;
@@ -71,7 +72,7 @@ export function buildUserContractPayload(
   existingData?: Partial<EcosystemUserDoc> | null
 ) {
   const safeXp = Math.max(0, Math.floor(next.xp));
-  const safeShards = Math.max(0, Math.floor(next.shards));
+  const safeCredits = Math.max(0, Math.floor(next.grindCredits));
   const level = computeLevel(safeXp);
   const rank = computeVortexRank(safeXp, level, existingData?.rank);
 
@@ -113,7 +114,7 @@ export function buildUserContractPayload(
     streak: Math.max(0, Math.floor(next.streak)),
     rank,
     achievements: Math.max(existingAchievements, unlockedAchievements.length),
-    shards: safeShards,
+    grindCredits: safeCredits,
     passes: normalizePasses(next.passes),
     stats: normalizeStats(next.stats),
   };
@@ -198,7 +199,13 @@ export async function syncEcosystemUser(
 
   const xp = typeof existingData?.xp === 'number' ? existingData.xp : 0;
   const streak = typeof existingData?.streak === 'number' ? existingData.streak : 0;
-  const shards = typeof existingData?.shards === 'number' ? existingData.shards : 0;
+  const legacyShards = (existingData as { shards?: unknown } | null)?.shards;
+  const grindCredits =
+    typeof existingData?.grindCredits === 'number'
+      ? Math.max(0, existingData.grindCredits)
+      : typeof legacyShards === 'number'
+        ? Math.max(0, legacyShards)
+        : 0;
   const passes = normalizePasses(existingData?.passes);
   const stats = normalizeStats(existingData?.stats);
 
@@ -207,7 +214,7 @@ export async function syncEcosystemUser(
     {
       xp,
       streak,
-      shards,
+      grindCredits,
       passes,
       stats,
       questsCompleted: counts?.questsCompleted ?? 0,
@@ -252,7 +259,7 @@ export async function syncEcosystemUser(
     rank,
     titles: Array.from(new Set([...existingTitles, ...earnedTitles])),
     achievements: payload.achievements as number,
-    shards,
+    grindCredits,
     passes,
     externalXpQueue: Array.isArray(existingData?.externalXpQueue)
       ? existingData.externalXpQueue
@@ -266,7 +273,7 @@ export async function writeProgressionSync(
   next: {
     xp: number;
     streak: number;
-    shards: number;
+    grindCredits: number;
     passes: PassFlags;
     stats: CoreStats;
     questsCompleted?: number;
@@ -389,6 +396,10 @@ function sanitizePrefs(prefs: Partial<GrindOSPreferences>): GrindOSPreferences {
       typeof prefs.xpBoostExpiresAt === 'number' && prefs.xpBoostExpiresAt > Date.now()
         ? prefs.xpBoostExpiresAt
         : null,
+    creditBoostExpiresAt:
+      typeof prefs.creditBoostExpiresAt === 'number' && prefs.creditBoostExpiresAt > Date.now()
+        ? prefs.creditBoostExpiresAt
+        : null,
     questSkipTokens: Math.max(0, Math.floor(Number(prefs.questSkipTokens) || 0)),
     following: Array.isArray(prefs.following)
       ? prefs.following.filter((id): id is string => typeof id === 'string').slice(0, 200)
@@ -400,6 +411,7 @@ function sanitizePrefs(prefs: Partial<GrindOSPreferences>): GrindOSPreferences {
       prefs.vipAura === 'emerald' ||
       prefs.vipAura === 'amber' ||
       prefs.vipAura === 'rose' ||
+      prefs.vipAura === 'cyan' ||
       prefs.vipAura === 'indigo'
         ? prefs.vipAura
         : 'indigo',

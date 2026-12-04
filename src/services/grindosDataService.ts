@@ -305,7 +305,12 @@ export function subscribeActivities(
           action: String(data.action || ''),
           attribute: data.attribute as CoreAttributeKey | undefined,
           xpGained: typeof data.xpGained === 'number' ? data.xpGained : 0,
-          shardsGained: typeof data.shardsGained === 'number' ? data.shardsGained : undefined,
+          creditsGained:
+            typeof data.creditsGained === 'number'
+              ? data.creditsGained
+              : typeof data.shardsGained === 'number'
+                ? data.shardsGained
+                : undefined,
           source: (data.source as ActivityLog['source']) || 'quest',
           timestamp: data.timestamp || null,
         } as ActivityLog;
@@ -327,7 +332,7 @@ export async function recordActivityLog(
     action: string;
     attribute?: CoreAttributeKey;
     xpGained: number;
-    shardsGained?: number;
+    creditsGained?: number;
     source: ActivityLog['source'];
   }
 ): Promise<ActivityLog> {
@@ -337,7 +342,7 @@ export async function recordActivityLog(
       action: entry.action,
       attribute: entry.attribute || null,
       xpGained: entry.xpGained,
-      shardsGained: typeof entry.shardsGained === 'number' ? entry.shardsGained : null,
+      creditsGained: typeof entry.creditsGained === 'number' ? entry.creditsGained : null,
       source: entry.source,
       timestamp: serverTimestamp(),
       metadata: {

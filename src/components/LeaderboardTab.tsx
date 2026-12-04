@@ -24,7 +24,7 @@ interface LeaderboardTabProps {
     category: CoreAttributeKey;
     durationDays: number;
     rewardXp: number;
-    rewardShards: number;
+    rewardCredits: number;
     mode: 'Squad' | '1v1';
     isPrivate?: boolean;
   }) => Promise<void>;
@@ -68,7 +68,7 @@ export function LeaderboardTab({
       category: form.category,
       durationDays: form.durationDays,
       rewardXp: form.durationDays * 75,
-      rewardShards: form.durationDays * 20,
+      rewardCredits: form.durationDays * 20,
       mode: form.mode,
       isPrivate: form.isPrivate && Boolean(profile.passes?.vip),
     });
@@ -349,7 +349,7 @@ export function LeaderboardTab({
                 <div className="space-y-3">
                   <div className="flex items-center justify-between text-xs font-mono text-zinc-400 tabular-nums">
                     <span className="text-emerald-400">
-                      +{ch.rewardXp} XP · +{ch.rewardShards} Shards
+                      +{ch.rewardXp} XP · +{ch.rewardCredits} Credits
                     </span>
                     <span>{ch.participants.length} joined</span>
                   </div>

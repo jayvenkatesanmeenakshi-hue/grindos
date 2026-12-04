@@ -306,8 +306,8 @@ export function NeuralFeedTab({
                   {typeof post.xpDelta === 'number' && post.xpDelta > 0 && (
                     <span className="text-xs font-mono font-bold text-emerald-400 tabular-nums shrink-0">
                       +{post.xpDelta} XP
-                      {typeof post.shardsDelta === 'number' && post.shardsDelta > 0
-                        ? ` · +${post.shardsDelta} Shards`
+                      {typeof post.creditsDelta === 'number' && post.creditsDelta > 0
+                        ? ` · +${post.creditsDelta} Credits`
                         : ''}
                     </span>
                   )}
@@ -420,7 +420,7 @@ export function NeuralFeedTab({
                   <p className="text-xs text-zinc-400 leading-relaxed">{ch.description}</p>
                   <div className="flex items-center justify-between pt-1 text-[11px] font-mono text-zinc-500 tabular-nums">
                     <span>
-                      +{ch.rewardXp} XP · +{ch.rewardShards} Shards
+                      +{ch.rewardXp} XP · +{ch.rewardCredits} Credits
                     </span>
                     <span>{ch.participants.length} joined</span>
                   </div>

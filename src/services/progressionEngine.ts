@@ -105,7 +105,7 @@ export const QUEST_TIERS: Record<
     maxXp: number;
     defaultXp: number;
     attributeGain: number;
-    shardReward: number;
+    creditReward: number;
     description: string;
   }
 > = {
@@ -116,8 +116,8 @@ export const QUEST_TIERS: Record<
     maxXp: 100,
     defaultXp: 75,
     attributeGain: 1,
-    shardReward: 15,
-    description: 'Core daily execution (50–100 Base XP · +15 Shards).',
+    creditReward: 15,
+    description: 'Core daily execution (50–100 Base XP · +15 Credits).',
   },
   focus: {
     label: 'Deep Focus / Training',
@@ -126,8 +126,8 @@ export const QUEST_TIERS: Record<
     maxXp: 350,
     defaultXp: 250,
     attributeGain: 2,
-    shardReward: 40,
-    description: 'Sustained deep work or training sprint (200–350 Base XP · +40 Shards).',
+    creditReward: 40,
+    description: 'Sustained deep work or training sprint (200–350 Base XP · +40 Credits).',
   },
   boss: {
     label: 'Boss Quest',
@@ -136,20 +136,26 @@ export const QUEST_TIERS: Record<
     maxXp: 2500,
     defaultXp: 1500,
     attributeGain: 5,
-    shardReward: 120,
-    description: 'Major milestone, exam, launch, or tournament (1,000–2,500 Base XP · +120 Shards).',
+    creditReward: 120,
+    description: 'Major milestone, exam, launch, or tournament (1,000–2,500 Base XP · +120 Credits).',
   },
 };
 
 export const MYSTERY_CRATE_TITLES = [
-  'Void Strider',
-  'Lattice Phantom',
-  'Astral Ronin',
-  'Starforged',
+  'Kinetic Ace',
+  'Grid Tactician',
+  'Midnight Architect',
+  'Iron Sovereign',
   'Quantum Tactician',
   'Apex Grinder',
-  'Nebula Architect',
-  'Iron Sovereign',
+  'Lattice Phantom',
+  'Flux Vanguard',
+];
+
+export const VIP_EXCLUSIVE_TITLES = [
+  'Vortex Benefactor',
+  'Gilded Architect',
+  'Apex Patron',
 ];
 
 const STANDARD_RANK_NAMES = new Set([
@@ -448,6 +454,24 @@ export function calculateAttributeGain(baseGain: number, hasStatSurgePass?: bool
   return hasStatSurgePass ? Math.max(1, Math.round(safeBase * 1.5)) : safeBase;
 }
 
+export function calculateEarnedCredits(params: {
+  baseCredits: number;
+  hasCreditMintPass?: boolean;
+  hasTempCreditBoost?: boolean;
+}): number {
+  const base = Math.max(0, Math.round(params.baseCredits));
+  if (base === 0) return 0;
+  let multiplier = 1;
+  if (params.hasCreditMintPass && params.hasTempCreditBoost) {
+    multiplier = 2.5;
+  } else if (params.hasTempCreditBoost) {
+    multiplier = 2.0;
+  } else if (params.hasCreditMintPass) {
+    multiplier = 1.5;
+  }
+  return Math.round(base * multiplier);
+}
+
 export function computeStreakAdvance(params: {
   currentStreak: number;
   lastStreakDate: string | null;
@@ -620,12 +644,13 @@ export function normalizePasses(raw?: Partial<PassFlags> | null): PassFlags {
   return {
     doubleXp: Boolean(raw?.doubleXp),
     statSurge: Boolean(raw?.statSurge),
+    creditMint: Boolean(raw?.creditMint),
     vip: Boolean(raw?.vip),
   };
 }
 
 export function hasAnyPass(passes?: Partial<PassFlags> | null): boolean {
-  return Boolean(passes?.doubleXp || passes?.statSurge || passes?.vip);
+  return Boolean(passes?.doubleXp || passes?.statSurge || passes?.creditMint || passes?.vip);
 }
 
 export function mapCategoryToAttribute(category: string): CoreAttributeKey {
